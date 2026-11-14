@@ -5,10 +5,12 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -171,6 +173,84 @@ func TestOfficialV2FetchAppliesStrictPolicy(t *testing.T) {
 	}
 	if _, ok := releaseAsset(releases[0], "unu-mdb", ".mender"); ok {
 		t.Fatal("strict fetch accepted unannotated image")
+	}
+}
+
+func TestStrictV2FieldSchemaMatchesDecoderStructs(t *testing.T) {
+	types := map[v2ObjectKind]reflect.Type{
+		v2Release: reflect.TypeOf(Release{}), v2Asset: reflect.TypeOf(Asset{}),
+		v2Policy: reflect.TypeOf(AssetPolicy{}), v2Endpoint: reflect.TypeOf(AssetEndpoint{}),
+	}
+	for kind, typ := range types {
+		known := make(map[string]bool)
+		for _, key := range v2Fields[kind] {
+			known[key] = true
+		}
+		for i := 0; i < typ.NumField(); i++ {
+			field := typ.Field(i)
+			if !field.IsExported() {
+				continue
+			}
+			key := strings.Split(field.Tag.Get("json"), ",")[0]
+			if key == "" || !known[key] {
+				t.Fatalf("%s.%s has unprotected JSON field %q", typ, field.Name, key)
+			}
+			delete(known, key)
+		}
+		if len(known) != 0 {
+			t.Fatalf("%s has stale schema fields %v", typ, known)
+		}
+	}
+}
+
+func TestStrictV2RejectsStructFieldAliases(t *testing.T) {
+	wrappers := map[v2ObjectKind]string{
+		v2Release:  `[{%s}]`,
+		v2Asset:    `[{"assets":[{%s}]}]`,
+		v2Policy:   `[{"assets":[{"ota":{%s}}]}]`,
+		v2Endpoint: `[{"assets":[{"ota":{"base":{%s}}}]}]`,
+	}
+	for kind, keys := range v2Fields {
+		for _, key := range keys {
+			t.Run(fmt.Sprintf("%d/%s", kind, key), func(t *testing.T) {
+				alias := strings.ToUpper(key)
+				for _, field := range []string{
+					fmt.Sprintf(`%q:null,%q:null`, key, alias),
+					fmt.Sprintf(`%q:null,%q:null`, alias, key),
+					fmt.Sprintf(`%q:null`, alias),
+				} {
+					input := fmt.Sprintf(wrappers[kind], field)
+					var releases []Release
+					if err := decodeStrictV2(strings.NewReader(input), &releases); err == nil {
+						t.Fatalf("accepted alias in %s", input)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestStrictV2AliasCannotOverrideUnknownRequirement(t *testing.T) {
+	input := `[{"tag_name":"v1.4.3","assets":[{"name":"librescoot-unu-mdb-v1.4.3.mender","size":123,"url":"https://example.org/image.mender","sha256":"` + strings.Repeat("a", 64) + `","ota":{"schema":1,"kind":"full","variant":"unu-mdb","artifact":"release-v1.4.3","payload_compression":"gzip","requires":["artifact.mender-v3","payload.gzip","future.codec"],"Requires":["artifact.mender-v3","payload.gzip"]}}]}]`
+	var releases []Release
+	if err := decodeStrictV2(strings.NewReader(input), &releases); err == nil {
+		t.Fatal("accepted a case alias overriding an unknown requirement")
+	}
+}
+
+func TestStrictV2RejectsUnicodeAliasesInChannelManifest(t *testing.T) {
+	input := `{"stable":{"assets":[{"ota":{"ſchema":1}}]}}`
+	var manifest map[string]Release
+	if err := decodeStrictV2(strings.NewReader(input), &manifest); err == nil {
+		t.Fatal("accepted Unicode case alias for schema")
+	}
+}
+
+func TestStrictV2PreservesUnknownInformationalFields(t *testing.T) {
+	input := `[{"tag_name":"v1.4.3","future":{"Label":"one","label":"two"},"assets":[{"ota":{"schema":1,"extra":{"Value":1,"value":2}}}]}]`
+	var releases []Release
+	if err := decodeStrictV2(strings.NewReader(input), &releases); err != nil {
+		t.Fatalf("unknown informational fields must remain extensible: %v", err)
 	}
 }
 
