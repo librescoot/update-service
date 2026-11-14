@@ -3,6 +3,7 @@ package updater
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"io"
 	"os"
 	"os/exec"
@@ -103,5 +104,81 @@ func TestV2RealDeltaTransitionIntegration(t *testing.T) {
 	}
 	if err := validateV2DeltaFile(asset, patch); err != nil {
 		t.Fatal(err)
+	}
+
+	artifacts, previous := filepath.Join(dir, "artifacts"), filepath.Join(dir, "previous")
+	if err := os.MkdirAll(artifacts, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(previous, 0700); err != nil {
+		t.Fatal(err)
+	}
+	copyFile := func(src, dst string) {
+		t.Helper()
+		data, err := os.ReadFile(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dst, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	copyFile(old, filepath.Join(previous, "librescoot-unu-mdb-previous.mender"))
+	copyFile(zst, filepath.Join(artifacts, "librescoot-unu-mdb-v1.4.3.mender"))
+	copyFile(patch, filepath.Join(artifacts, "librescoot-unu-mdb-v1.4.3.delta"))
+	dbcOld := filepath.Join(previous, "librescoot-unu-dbc-previous.mender")
+	dbcNew := filepath.Join(artifacts, "librescoot-unu-dbc-v1.4.3.mender")
+	dbcGzip := filepath.Join(dir, "dbc-gzip.mender")
+	run(tool, "write", "rootfs-image", "--no-progress", "-n", "release-v1.4.2", "-c", "unu-dbc", "-f", oldRoot, "-o", dbcOld)
+	run(tool, "write", "rootfs-image", "--no-progress", "-n", "release-v1.4.3", "-c", "unu-dbc", "-f", newRoot, "-o", dbcGzip)
+	run("python3", filepath.Join(releaseDir, "mender-recompress-zstd.py"), dbcGzip, dbcNew)
+	run("python3", filepath.Join(releaseDir, "mender-delta-create.py"), dbcOld, dbcNew, filepath.Join(artifacts, "librescoot-unu-dbc-v1.4.3.delta"))
+	_, hdiffErr := exec.LookPath("hdiffz")
+	if hdiffErr == nil {
+		run("python3", filepath.Join(releaseDir, "mender-delta-create.py"), old, zst, filepath.Join(artifacts, "librescoot-unu-mdb-v1.4.3.hdelta"), "--hdiffpatch")
+		run("python3", filepath.Join(releaseDir, "mender-delta-create.py"), dbcOld, dbcNew, filepath.Join(artifacts, "librescoot-unu-dbc-v1.4.3.hdelta"), "--hdiffpatch")
+		caps["delta.hdiffpatch-v1"] = true
+	}
+	sidecar := filepath.Join(dir, "ota-v2.json")
+	run("python3", filepath.Join(releaseDir, ".github/workflows/scripts/ota-artifact-metadata.py"), "--tag", "v1.4.3", "--artifacts", artifacts, "--previous", previous, "--previous-tag", "v1.4.2", "--output", sidecar)
+	data, err := os.ReadFile(sidecar)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var produced struct {
+		Assets map[string]Asset `json:"assets"`
+	}
+	if err := json.Unmarshal(data, &produced); err != nil {
+		t.Fatal(err)
+	}
+	for _, variant := range []string{"unu-mdb", "unu-dbc"} {
+		extensions := []string{".mender", ".delta"}
+		if hdiffErr == nil {
+			extensions = append(extensions, ".hdelta")
+		}
+		for _, ext := range extensions {
+			name := "librescoot-" + variant + "-v1.4.3" + ext
+			a, ok := produced.Assets[name]
+			if !ok {
+				t.Fatalf("producer omitted %s", name)
+			}
+			a.Name, a.URL = name, "https://example.org/"+name
+			selectionExt := ext
+			if ext == ".hdelta" {
+				selectionExt = ".delta"
+			}
+			if !eligibleV2Asset(a, "v1.4.3", variant, selectionExt, caps) {
+				t.Fatalf("producer policy rejected by updater: %s", name)
+			}
+			if ext == ".mender" {
+				if err := validateV2FullFile(a, filepath.Join(artifacts, name)); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := validateV2DeltaFile(a, filepath.Join(artifacts, name)); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
 	}
 }
