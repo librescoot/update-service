@@ -141,7 +141,14 @@ func (u *Updater) preflightDBCUpdate(manifest map[string]Release) dbcPreflight {
 		return dbcPreflight{result: status.DBCPreflightUnknown}
 	}
 
-	release, found := u.findLatestRelease(manifestReleases(manifest, dbcChannel), dbcVariantID, dbcChannel)
+	entries := manifestReleases(manifest, dbcChannel)
+	strictV2 := len(entries) > 0 && entries[0].strictV2
+	if strictV2 {
+		// This is only a wake-up hint. MDB capabilities cannot decide what
+		// DBC can install; the DBC performs the authoritative selection.
+		entries[0].strictV2 = false
+	}
+	release, found := u.findLatestRelease(entries, dbcVariantID, dbcChannel)
 	if !found {
 		if _, carried := manifest[dbcChannel]; !carried {
 			u.logger.Printf("[dbc-orchestrate] No releases available on channel %s", dbcChannel)
@@ -163,6 +170,9 @@ func (u *Updater) preflightDBCUpdate(manifest map[string]Release) dbcPreflight {
 	if !u.isVersionNewer(release.TagName, dbcVersion, dbcChannel) {
 		u.logger.Printf("[dbc-orchestrate] DBC at %s, latest on %s is %s — up to date", dbcVersion, dbcChannel, release.TagName)
 		return dbcPreflight{result: status.DBCPreflightUpToDate, version: release.TagName}
+	}
+	if strictV2 {
+		return dbcPreflight{result: status.DBCPreflightUnknown, version: release.TagName, wake: true}
 	}
 	return dbcPreflight{result: status.DBCPreflightAvailable, version: release.TagName, wake: true}
 }

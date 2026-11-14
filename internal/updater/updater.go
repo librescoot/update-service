@@ -259,6 +259,7 @@ func New(ctx context.Context, cfg *config.Config, redisClient *redis.Client, inh
 	}
 
 	u.githubAPI.selectBaseURL = u.releaseFeedBase
+	u.githubAPI.capabilities = runtimeCapabilities
 	u.localBootUpdate = u.performLocalBootUpdate
 
 	// Initialize update method from Redis
@@ -3121,6 +3122,12 @@ func (u *Updater) previewDownloadPlan(ctx context.Context, channel, variantID st
 	if len(chain) == 0 {
 		return "none", 0
 	}
+	if chain[0].strictV2 {
+		basePath, found := u.mender.FindMenderFileForVersion(baseVersion)
+		if !found || validateV2Chain(basePath, variantID, chain) != nil {
+			return "full", fullSize
+		}
+	}
 	if !strings.EqualFold(chain[len(chain)-1].TagName, release.TagName) {
 		return "", 0
 	}
@@ -3335,6 +3342,22 @@ func (u *Updater) performUpdateLocked(release Release, assetURL string, manual b
 	// is committed to doing work.
 	defer u.startHeartbeat()()
 
+	var strictAsset Asset
+	if release.strictV2 {
+		variant, err := u.redis.GetVariantID(u.config.Component)
+		if err != nil {
+			variant = u.config.Component
+		}
+		release.capabilities = runtimeCapabilities()
+		asset, ok := releaseAsset(release, variant, ".mender")
+		if !ok || asset.URL != assetURL {
+			u.logger.Printf("V2 full image is no longer eligible")
+			u.finishCheck(checkResultNoAsset)
+			return
+		}
+		strictAsset = asset
+	}
+
 	u.logger.Printf("Starting update process for %s to version %s", u.config.Component, release.TagName)
 	u.finishCheck(checkResultUpdateStarted)
 
@@ -3426,6 +3449,18 @@ func (u *Updater) performUpdateLocked(release Release, assetURL string, manual b
 	}
 
 	u.logger.Printf("Successfully downloaded update to: %s", filePath)
+	if release.strictV2 {
+		if err := validateV2FullFile(strictAsset, filePath); err != nil {
+			u.logger.Printf("V2 full image metadata mismatch: %v", err)
+			if removeErr := u.mender.RemoveFile(filePath); removeErr != nil {
+				u.logger.Printf("Failed to remove invalid image: %v", removeErr)
+			}
+			if statusErr := u.status.SetError(u.ctx, "invalid-artifact", err.Error()); statusErr != nil {
+				u.logger.Printf("Failed to set error status: %v", statusErr)
+			}
+			return
+		}
+	}
 
 	// Re-validate vehicle state after long-running download operation
 	// This ensures the 3-minute standby requirement starts fresh from the current state
@@ -3635,6 +3670,18 @@ func (u *Updater) performDeltaUpdate(releases []Release, currentVersion, variant
 		u.logger.Printf("Already at latest version %s (base: %s)", currentVersion, baseVersion)
 		u.finishCheck(checkResultUpToDate)
 		return
+	}
+
+	if deltaChain[0].strictV2 {
+		basePath, found := u.mender.FindMenderFileForVersion(baseVersion)
+		if !found {
+			u.fallbackToFullUpdate(releases, variantID, channel, "delta base missing", manual)
+			return
+		}
+		if err := validateV2Chain(basePath, variantID, deltaChain); err != nil {
+			u.fallbackToFullUpdate(releases, variantID, channel, err.Error(), manual)
+			return
+		}
 	}
 
 	// chainTarget is the raw (non-lowercased) tag the chain lands on. It is the
@@ -3857,6 +3904,14 @@ func (u *Updater) performDeltaUpdate(releases []Release, currentVersion, variant
 			case <-time.After(wait):
 			}
 		}
+		if release.strictV2 {
+			asset, ok := releaseAsset(release, variantID, ".delta")
+			if !ok || validateV2DeltaFile(asset, deltaPath) != nil {
+				_ = u.mender.CleanupDeltaFile(deltaPath)
+				abandonChain("downloaded delta metadata differs from v2 index")
+				return
+			}
+		}
 		downloads[i].deltaPath = deltaPath
 		u.logger.Printf("Downloaded delta %d/%d: %s", i+1, len(deltaChain), release.TagName)
 	}
@@ -3908,62 +3963,64 @@ func (u *Updater) performDeltaUpdate(releases []Release, currentVersion, variant
 	if u.ctx.Err() != nil {
 		return
 	}
-	freshReleases, err := u.githubAPI.GetReleases(channel)
-	if err != nil {
-		u.logger.Printf("Warning: Failed to check for new releases: %v (proceeding with install)", err)
-	} else {
-		additionalChain, err := u.buildDeltaChain(freshReleases, workingVersion, channel, variantID)
-		if err == nil && len(additionalChain) > 0 {
-			u.logger.Printf("Found %d additional deltas released during update", len(additionalChain))
-
-			newLatestVersion := strings.ToLower(additionalChain[len(additionalChain)-1].TagName)
-			if err := u.status.SetUpdateVersion(u.ctx, newLatestVersion); err != nil {
-				u.logger.Printf("Failed to update target version: %v", err)
-			}
-
-			for i, release := range additionalChain {
-				if u.ctx.Err() != nil {
-					u.logger.Printf("Shutdown during additional deltas, will resume next run")
-					return
-				}
-
-				deltaURL := ""
-				if asset, ok := releaseAsset(release, variantID, ".delta"); ok {
-					deltaURL = asset.URL
-				}
-
-				if deltaURL == "" {
-					u.logger.Printf("No delta asset for additional release %s, stopping here", release.TagName)
-					break
-				}
-
-				targetVersion := strings.ToLower(release.TagName)
-				u.logger.Printf("Additional delta %d/%d: %s -> %s", i+1, len(additionalChain), workingVersion, targetVersion)
-
-				deltaPath, err := u.mender.DownloadDelta(u.ctx, deltaURL, assetChecksum(release, deltaURL), downloadProgressCallback)
-				if err != nil {
-					if u.ctx.Err() != nil {
-						return
-					}
-					u.logger.Printf("Failed to download additional delta: %v (proceeding with install)", err)
-					break
-				}
-
-				newMenderPath, err := u.mender.ApplyDownloadedDelta(u.ctx, deltaPath, workingVersion, installProgressCallback)
-				if err != nil {
-					if u.ctx.Err() != nil {
-						return
-					}
-					u.logger.Printf("Failed to apply additional delta: %v (proceeding with install)", err)
-					break
-				}
-
-				workingVersion = targetVersion
-				finalMenderPath = newMenderPath
-				u.logger.Printf("Additional delta applied: now at %s", workingVersion)
-			}
+	if !latestRelease.strictV2 {
+		freshReleases, err := u.githubAPI.GetReleases(channel)
+		if err != nil {
+			u.logger.Printf("Warning: Failed to check for new releases: %v (proceeding with install)", err)
 		} else {
-			u.logger.Printf("No additional deltas found")
+			additionalChain, err := u.buildDeltaChain(freshReleases, workingVersion, channel, variantID)
+			if err == nil && len(additionalChain) > 0 {
+				u.logger.Printf("Found %d additional deltas released during update", len(additionalChain))
+
+				newLatestVersion := strings.ToLower(additionalChain[len(additionalChain)-1].TagName)
+				if err := u.status.SetUpdateVersion(u.ctx, newLatestVersion); err != nil {
+					u.logger.Printf("Failed to update target version: %v", err)
+				}
+
+				for i, release := range additionalChain {
+					if u.ctx.Err() != nil {
+						u.logger.Printf("Shutdown during additional deltas, will resume next run")
+						return
+					}
+
+					deltaURL := ""
+					if asset, ok := releaseAsset(release, variantID, ".delta"); ok {
+						deltaURL = asset.URL
+					}
+
+					if deltaURL == "" {
+						u.logger.Printf("No delta asset for additional release %s, stopping here", release.TagName)
+						break
+					}
+
+					targetVersion := strings.ToLower(release.TagName)
+					u.logger.Printf("Additional delta %d/%d: %s -> %s", i+1, len(additionalChain), workingVersion, targetVersion)
+
+					deltaPath, err := u.mender.DownloadDelta(u.ctx, deltaURL, assetChecksum(release, deltaURL), downloadProgressCallback)
+					if err != nil {
+						if u.ctx.Err() != nil {
+							return
+						}
+						u.logger.Printf("Failed to download additional delta: %v (proceeding with install)", err)
+						break
+					}
+
+					newMenderPath, err := u.mender.ApplyDownloadedDelta(u.ctx, deltaPath, workingVersion, installProgressCallback)
+					if err != nil {
+						if u.ctx.Err() != nil {
+							return
+						}
+						u.logger.Printf("Failed to apply additional delta: %v (proceeding with install)", err)
+						break
+					}
+
+					workingVersion = targetVersion
+					finalMenderPath = newMenderPath
+					u.logger.Printf("Additional delta applied: now at %s", workingVersion)
+				}
+			} else {
+				u.logger.Printf("No additional deltas found")
+			}
 		}
 	}
 
@@ -3973,7 +4030,7 @@ func (u *Updater) performDeltaUpdate(releases []Release, currentVersion, variant
 	// applying the delta chain. If a newer version exists, restart from the just-assembled
 	// version rather than installing something already stale.
 	// isRecheck guards against looping if nightlies publish faster than deltas apply.
-	if !isRecheck {
+	if !isRecheck && !latestRelease.strictV2 {
 		recheckReleases, err := u.githubAPI.GetReleases(channel)
 		if err != nil {
 			u.logger.Printf("Re-check API call failed: %v (proceeding with install)", err)
@@ -4400,6 +4457,9 @@ func releaseAsset(release Release, variantID, ext string) (Asset, bool) {
 	var normal, hdiff, zstdImage Asset
 	var hasNormal, hasHDiff, hasZstdImage bool
 	for _, asset := range release.Assets {
+		if release.strictV2 && !eligibleV2Asset(asset, release.TagName, variantID, ext, release.capabilities) {
+			continue
+		}
 		if asset.Name == prefix+ext {
 			normal, hasNormal = asset, true
 		}

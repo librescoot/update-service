@@ -21,19 +21,22 @@ const (
 
 // Asset represents a release asset
 type Asset struct {
-	Name   string `json:"name"`
-	Size   int64  `json:"size"`
-	URL    string `json:"url"`
-	Sha256 string `json:"sha256"` // hex digest from the channel JSON; "" on older channels
+	Name   string       `json:"name"`
+	Size   int64        `json:"size"`
+	URL    string       `json:"url"`
+	Sha256 string       `json:"sha256"` // hex digest from the channel JSON; "" on older channels
+	OTA    *AssetPolicy `json:"ota,omitempty"`
 }
 
 // Release represents a GitHub release
 type Release struct {
-	TagName     string    `json:"tag_name"`
-	Name        string    `json:"name"`
-	PublishedAt time.Time `json:"published_at"`
-	Prerelease  bool      `json:"prerelease"`
-	Assets      []Asset   `json:"assets"`
+	TagName      string    `json:"tag_name"`
+	Name         string    `json:"name"`
+	PublishedAt  time.Time `json:"published_at"`
+	Prerelease   bool      `json:"prerelease"`
+	Assets       []Asset   `json:"assets"`
+	strictV2     bool
+	capabilities map[string]bool
 }
 
 // GitHubAPI handles fetching release data from a release index
@@ -41,6 +44,7 @@ type GitHubAPI struct {
 	ctx           context.Context
 	baseURL       string
 	selectBaseURL func(string) string
+	capabilities  func() map[string]bool
 	client        *http.Client
 	logger        Logger
 }
@@ -139,9 +143,21 @@ func (g *GitHubAPI) fetch(ctx context.Context, name string, out any) error {
 		if err == nil && resp.StatusCode == http.StatusOK {
 			defer resp.Body.Close()
 
-			// Decode the response
-			if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+			strict := strings.TrimRight(baseURL, "/") == defaultReleaseFeed+"/v2"
+			if strict {
+				if err := decodeStrictV2(resp.Body, out); err != nil {
+					return fmt.Errorf("failed to decode v2 response: %w", err)
+				}
+			} else if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
 				return fmt.Errorf("failed to decode response: %w", err)
+			}
+
+			if strict {
+				var capabilities map[string]bool
+				if g.capabilities != nil {
+					capabilities = g.capabilities()
+				}
+				markStrictV2(out, capabilities)
 			}
 
 			// If we retried, log success after retries
