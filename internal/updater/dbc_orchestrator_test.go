@@ -45,6 +45,23 @@ func TestPreflightDBCUpdateUsesTheDBCChannel(t *testing.T) {
 	}
 }
 
+func TestV2PreflightDoesNotUseMDBCapabilitiesForDBC(t *testing.T) {
+	index := stableIndex()
+	u, mr := newTestUpdaterForPreview(t, index)
+	mr.HSet("settings", "updates.dbc.channel", "stable")
+	mr.HSet("version:dbc", "variant_id", "unu-dbc")
+	mr.HSet("version:dbc", "version_id", "v1.2.0")
+	manifest := latestManifest(index)
+	release := manifest["stable"]
+	release.strictV2 = true
+	release.capabilities = map[string]bool{}
+	manifest["stable"] = release
+	got := u.preflightDBCUpdate(manifest)
+	if got.result != status.DBCPreflightUnknown || !got.wake {
+		t.Fatalf("DBC must decide using its own capabilities: %#v", got)
+	}
+}
+
 func TestPreflightDBCUpdate(t *testing.T) {
 	tests := []struct {
 		name        string
