@@ -1,6 +1,7 @@
 package updater
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -13,6 +14,29 @@ import (
 
 	"github.com/librescoot/update-service/internal/mender/delta"
 )
+
+func TestLiveV2FeedIntegration(t *testing.T) {
+	if os.Getenv("OTA_TEST_LIVE_V2") != "1" {
+		t.Skip("set OTA_TEST_LIVE_V2=1")
+	}
+	u, _ := newPendingCommitUpdater(t)
+	api := NewGitHubAPI(context.Background(), defaultReleaseFeed, u.logger)
+	api.selectBaseURL = func(base string) string { return base + "/v2" }
+	api.capabilities = func() map[string]bool { return map[string]bool{"artifact.mender-v3": true, "payload.gzip": true} }
+	latest, err := api.GetLatestByChannel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, channel := range []string{"stable", "testing", "nightly"} {
+		r := latest[channel]
+		for _, variant := range []string{"unu-mdb", "unu-dbc"} {
+			asset, ok := releaseAsset(r, variant, ".mender")
+			if !ok || asset.OTA.PayloadCompression != "gzip" {
+				t.Fatalf("%s/%s: no eligible gzip full image", channel, variant)
+			}
+		}
+	}
+}
 
 func TestV2PublishedGzipImagesIntegration(t *testing.T) {
 	dir := os.Getenv("OTA_BACKFILL_DIR")
