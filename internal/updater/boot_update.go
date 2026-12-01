@@ -404,34 +404,30 @@ func (u *Updater) performLocalBootUpdate() {
 		return
 	}
 	u.logger.Printf("[boot-local] boot update applied, deferring reboot to background")
-	// Transfer the operation lock to the reboot waiter without a gap: a
-	// rootfs install must not start and then be interrupted by this reboot.
-	unlockOnReturn = false
 	if u.config.Component == "dbc" {
+		// Transfer the operation lock to the reboot waiter without a gap: a
+		// rootfs install must not start and then be interrupted by this reboot.
+		unlockOnReturn = false
 		u.startDBCBootRebootWait(handoffCtx, handoffCancel, stopHeartbeat)
 		return
 	}
-	u.wg.Add(1)
-	go func() {
-		defer u.wg.Done()
-		defer u.updateOpMu.Unlock()
-		if err := u.TriggerBootReboot(u.config.Component, true); err != nil {
-			if !strings.Contains(err.Error(), "DRY-RUN") {
-				u.logger.Printf("[boot-local] reboot trigger failed: %v", err)
-				if u.skipTerminalErrorOnShutdown("[boot-local] reboot trigger") {
-					return
-				}
-				if err := u.bootStatus.SetError(u.ctx, "reboot-failed", err.Error()); err != nil {
-					u.logger.Printf("[boot-local] failed to set error status: %v", err)
-				}
-			} else {
-				u.logger.Printf("[boot-local] dry-run: simulating post-reboot state")
-				if err := u.bootStatus.SetIdle(u.ctx); err != nil {
-					u.logger.Printf("[boot-local] failed to set idle status in dry run: %v", err)
-				}
+	// The MDB waiter takes the operation lock itself, only to request the reboot.
+	if err := u.TriggerBootReboot(u.config.Component, true); err != nil {
+		if !strings.Contains(err.Error(), "DRY-RUN") {
+			u.logger.Printf("[boot-local] reboot trigger failed: %v", err)
+			if u.skipTerminalErrorOnShutdown("[boot-local] reboot trigger") {
+				return
+			}
+			if err := u.bootStatus.SetError(u.ctx, "reboot-failed", err.Error()); err != nil {
+				u.logger.Printf("[boot-local] failed to set error status: %v", err)
+			}
+		} else {
+			u.logger.Printf("[boot-local] dry-run: simulating post-reboot state")
+			if err := u.bootStatus.SetIdle(u.ctx); err != nil {
+				u.logger.Printf("[boot-local] failed to set idle status in dry run: %v", err)
 			}
 		}
-	}()
+	}
 }
 
 // recordBootAbort publishes a boot-update abort. Validation and rootfs-state

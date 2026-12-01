@@ -126,6 +126,12 @@ type Updater struct {
 	heartbeatCount int
 	heartbeatStop  chan struct{}
 
+	// mdbReboot is the owed MDB reboot. It outlives an expired wait so the
+	// next stand-by entry can resume it. Guarded by mdbRebootMu.
+	mdbRebootMu      sync.Mutex
+	mdbReboot        *mdbRebootRequest
+	mdbRebootWaiting bool
+
 	// Track active update goroutines for clean shutdown
 	wg sync.WaitGroup
 }
@@ -1302,6 +1308,7 @@ func (u *Updater) monitorVehicleState() {
 					u.setStandbyStartTime(time.Now())
 					u.logger.Printf("Vehicle entered 'stand-by' (no timestamp, using current time)")
 				}
+				u.resumeMDBRebootWait()
 			}
 		} else {
 			prev := u.getStandbyStartTime()
@@ -4041,10 +4048,14 @@ const umsMDBRebootOwnerPath = "/run/librescoot/ums-mdb-reboot-owner"
 // being stopped, and the next instance restores the update lifecycle from
 // durable Mender state. Mirrors the delta-apply shutdown handling.
 func (u *Updater) setRebootTriggerError(component string, err error) {
+	u.reportRebootFailure(u.status, component, err)
+}
+
+func (u *Updater) reportRebootFailure(reporter *status.Reporter, component string, err error) {
 	if u.skipTerminalErrorOnShutdown(fmt.Sprintf("%s reboot trigger", component)) {
 		return
 	}
-	if statusErr := u.status.SetError(u.ctx, "reboot-failed", fmt.Sprintf("Failed to trigger %s reboot: %v", component, err)); statusErr != nil {
+	if statusErr := reporter.SetError(u.ctx, "reboot-failed", fmt.Sprintf("Failed to trigger %s reboot: %v", component, err)); statusErr != nil {
 		u.logger.Printf("Additionally failed to set error status after %s reboot trigger failure: %v", component, statusErr)
 	}
 }
@@ -4074,8 +4085,15 @@ func dbcRebootAllowedState(state string) bool {
 // manual marks updates that were requested explicitly (check-now,
 // update-from-file/url, local boot assets) rather than found by the periodic
 // check. For MDB, manual reboots skip the 3-minute standby-duration
-// requirement and fire as soon as the vehicle is in 'stand-by'.
+// requirement and fire as soon as the vehicle is in 'stand-by'. The MDB wait
+// runs in the background (see requestMDBReboot), so the caller's operation
+// lock and power holds are released when this returns.
 func (u *Updater) TriggerReboot(component string, manual bool) error {
+	return u.triggerReboot(component, manual, u.status)
+}
+
+// triggerReboot reports a failed background MDB reboot request to reporter.
+func (u *Updater) triggerReboot(component string, manual bool, reporter *status.Reporter) error {
 	if u.config.DryRun {
 		u.logger.Printf("DRY-RUN: Would reboot/restart %s, but dry-run mode is enabled", component)
 		return fmt.Errorf("DRY-RUN: Would reboot/restart %s", component) // Return an error to signal dry run
@@ -4083,68 +4101,7 @@ func (u *Updater) TriggerReboot(component string, manual bool) error {
 
 	switch component {
 	case "mdb":
-		owner, err := u.redis.GetRebootOwner("mdb")
-		if err != nil {
-			return fmt.Errorf("read MDB reboot owner: %w", err)
-		}
-		if owner == "ums" {
-			u.logger.Printf("MDB reboot is owned by UMS; leaving update pending")
-			return nil
-		}
-		requiredStandbyDuration := 3 * time.Minute
-		const safetyBuffer = 5 * time.Second
-
-		if manual {
-			requiredStandbyDuration = 0
-			u.logger.Printf("Preparing to reboot MDB (manually requested update). Rebooting as soon as vehicle is in 'stand-by'.")
-		} else {
-			u.logger.Printf("Preparing to reboot MDB. Waiting for vehicle to be in 'stand-by' state for at least %v.", requiredStandbyDuration)
-		}
-
-		// Check if we already have a valid standby timestamp
-		standbyStart := u.getStandbyStartTime()
-		if !standbyStart.IsZero() {
-			durationInStandby := time.Since(standbyStart)
-			if durationInStandby >= requiredStandbyDuration {
-				// Re-check current state from Redis before firing (belt-and-suspenders
-				// in case the watcher missed a transition)
-				currentState, _ := u.redis.GetVehicleState(config.VehicleHashKey)
-				if currentState != "stand-by" {
-					u.logger.Printf("Vehicle state is '%s' (standby timer stale). Waiting for stand-by.", currentState)
-					u.setStandbyStartTime(time.Time{})
-					return u.waitForStandbyWithSubscription(requiredStandbyDuration)
-				}
-				u.logger.Printf("Vehicle in 'stand-by' for %v (since %s). Checking DBC before MDB reboot.", durationInStandby, standbyStart.Format(time.RFC3339))
-				return u.triggerMDBRebootIfUnowned(requiredStandbyDuration)
-			}
-
-			// Calculate exact remaining time plus safety buffer
-			remainingTime := requiredStandbyDuration - durationInStandby + safetyBuffer
-			u.logger.Printf("Vehicle in 'stand-by' for %v (since %s). Sleeping for %v then rebooting.", durationInStandby, standbyStart.Format(time.RFC3339), remainingTime)
-
-			// Sleep for the exact remaining time plus buffer
-			select {
-			case <-u.ctx.Done():
-				return u.ctx.Err()
-			case <-time.After(remainingTime):
-				// Verify still in standby before rebooting
-				currentState, err := u.redis.GetVehicleState(config.VehicleHashKey)
-				if err != nil {
-					u.logger.Printf("Failed to verify vehicle state before reboot: %v. Rechecking reboot prerequisites.", err)
-				} else if currentState != "stand-by" {
-					u.logger.Printf("Vehicle left 'stand-by' state (current: %s) during wait. Restarting wait process.", currentState)
-					return u.waitForStandbyWithSubscription(requiredStandbyDuration)
-				}
-
-				totalDuration := time.Since(standbyStart)
-				u.logger.Printf("Vehicle has been in 'stand-by' for %v (since %s). Checking DBC before MDB reboot.", totalDuration, standbyStart.Format(time.RFC3339))
-				return u.triggerMDBRebootIfUnowned(requiredStandbyDuration)
-			}
-		}
-
-		// No standby timestamp, need to wait for vehicle to enter standby
-		u.logger.Printf("Vehicle not in 'stand-by' or no timestamp available. Monitoring for state changes.")
-		return u.waitForStandbyWithSubscription(requiredStandbyDuration)
+		return u.requestMDBReboot(manual, reporter)
 
 	case "dbc":
 		return u.triggerDBCLocalReboot(true)
@@ -4159,7 +4116,7 @@ func (u *Updater) TriggerReboot(component string, manual bool) error {
 // require or create a Mender activation marker.
 func (u *Updater) TriggerBootReboot(component string, manual bool) error {
 	if component != "dbc" {
-		return u.TriggerReboot(component, manual)
+		return u.triggerReboot(component, manual, u.bootStatus)
 	}
 	if u.config.DryRun {
 		return fmt.Errorf("DRY-RUN: Would reboot/restart %s", component)
@@ -4232,65 +4189,6 @@ func (u *Updater) triggerDBCLocalRebootContext(ctx context.Context, requireMende
 		return fmt.Errorf("reboot DBC locally: %w", err)
 	}
 	return nil
-}
-
-// waitForStandbyWithSubscription waits until the vehicle has been in stand-by
-// for at least requiredDuration, then triggers a reboot. The permanent
-// monitorVehicleState watcher keeps standbyStartTime current, so this function
-// just polls that value on a short ticker.
-func (u *Updater) waitForStandbyWithSubscription(requiredDuration time.Duration) error {
-	if requiredDuration > 0 {
-		u.logger.Printf("Waiting for vehicle to be in 'stand-by' for %v before rebooting", requiredDuration)
-	} else {
-		u.logger.Printf("Waiting for vehicle to enter 'stand-by' before rebooting")
-	}
-
-	ticker := time.NewTicker(10 * time.Second)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-u.ctx.Done():
-			u.logger.Printf("MDB reboot cancelled due to context done.")
-			return u.ctx.Err()
-		case <-ticker.C:
-			standbyStart := u.getStandbyStartTime()
-			if standbyStart.IsZero() {
-				// monitorVehicleState normally seeds the timer on the transition
-				// into stand-by, but a missed edge (no keyspace event, or the
-				// vehicle was already in stand-by before the watcher synced)
-				// would otherwise leave us waiting forever. Poll Redis directly
-				// so the reboot is self-healing.
-				currentState, stateTs, err := u.redis.GetVehicleStateWithTimestamp(config.VehicleHashKey)
-				if err != nil || currentState != "stand-by" {
-					continue
-				}
-				if stateTs.IsZero() {
-					stateTs = time.Now()
-				}
-				u.setStandbyStartTime(stateTs)
-				u.logger.Printf("Vehicle in 'stand-by' since %s (seeded from poll)", stateTs.Format(time.RFC3339))
-				standbyStart = stateTs
-			}
-
-			durationInStandby := time.Since(standbyStart)
-			if durationInStandby < requiredDuration {
-				continue
-			}
-
-			// Final verification from Redis before rebooting
-			currentState, _ := u.redis.GetVehicleState(config.VehicleHashKey)
-			if currentState != "stand-by" {
-				u.logger.Printf("Vehicle state is '%s' (expected stand-by). Resetting.", currentState)
-				u.setStandbyStartTime(time.Time{})
-				continue
-			}
-
-			u.logger.Printf("Vehicle in 'stand-by' for %v (since %s). Checking DBC before MDB reboot.",
-				durationInStandby, standbyStart.Format(time.RFC3339))
-			return u.triggerMDBRebootIfUnowned(requiredDuration)
-		}
-	}
 }
 
 // findMenderAsset finds a mender asset in a release for the specified variant

@@ -123,8 +123,7 @@ func TestMDBRebootFinalGateFailsClosed(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 			defer cancel()
-			u.ctx = ctx
-			if err := u.triggerMDBRebootIfUnowned(required); !errors.Is(err, context.DeadlineExceeded) {
+			if err := u.triggerMDBRebootIfUnowned(ctx, required); !errors.Is(err, context.DeadlineExceeded) {
 				t.Fatalf("gate returned %v", err)
 			}
 			if mr.Exists("scooter:power") {
@@ -145,6 +144,7 @@ func TestMDBRebootWithoutPreviousDBCUpdate(t *testing.T) {
 	if err := u.TriggerReboot("mdb", true); err != nil {
 		t.Fatalf("MDB-only update blocked with no DBC lifecycle: %v", err)
 	}
+	u.wg.Wait()
 	commands, err := mr.List("scooter:power")
 	if err != nil || len(commands) != 1 || commands[0] != "reboot" {
 		t.Fatalf("power requests = %v, %v", commands, err)
@@ -154,10 +154,57 @@ func TestMDBRebootWithoutPreviousDBCUpdate(t *testing.T) {
 func TestMDBRebootHonorsUMSOwnership(t *testing.T) {
 	u, mr := newPendingCommitUpdater(t)
 	mr.HSet("ota", "reboot-owner:mdb", "ums")
-	if err := u.triggerMDBRebootIfUnowned(0); err != nil {
+	if err := u.triggerMDBRebootIfUnowned(context.Background(), 0); err != nil {
 		t.Fatal(err)
 	}
 	if mr.Exists("scooter:power") {
 		t.Fatal("reboot queued despite UMS ownership")
+	}
+}
+
+// A stale DBC status or an install in progress keeps the wait open only up to
+// its limit. The reboot stays owed and the next stand-by entry resumes it.
+func TestMDBRebootWaitIsBoundedAndResumesOnStandby(t *testing.T) {
+	for _, blocker := range []string{"stale-dbc-status", "operation-running"} {
+		t.Run(blocker, func(t *testing.T) {
+			limit := mdbRebootWaitLimit
+			mdbRebootWaitLimit = 50 * time.Millisecond
+			t.Cleanup(func() { mdbRebootWaitLimit = limit })
+
+			u, mr := newPendingCommitUpdater(t)
+			mr.HSet("vehicle", "state", "stand-by", "dashboard:power", "off", "dbc-updating", "false")
+			u.setStandbyStartTime(time.Now().Add(-time.Minute))
+			release := func() {}
+			switch blocker {
+			case "stale-dbc-status":
+				mr.HSet("ota", "status:dbc", "installing")
+				release = func() { mr.HSet("ota", "status:dbc", "idle") }
+			case "operation-running":
+				u.updateOpMu.Lock()
+				release = u.updateOpMu.Unlock
+			}
+
+			if err := u.TriggerReboot("mdb", true); err != nil {
+				t.Fatal(err)
+			}
+			u.wg.Wait()
+			if mr.Exists("scooter:power") {
+				t.Fatal("reboot requested past the blocker")
+			}
+			if u.mdbReboot == nil || u.mdbRebootWaiting {
+				t.Fatalf("owed reboot = %+v, waiting = %v; want owed, not waiting", u.mdbReboot, u.mdbRebootWaiting)
+			}
+
+			release()
+			u.resumeMDBRebootWait()
+			u.wg.Wait()
+			commands, err := mr.List("scooter:power")
+			if err != nil || len(commands) != 1 || commands[0] != "reboot" {
+				t.Fatalf("power requests = %v, %v", commands, err)
+			}
+			if u.mdbReboot != nil {
+				t.Fatal("owed reboot kept after the request")
+			}
+		})
 	}
 }
