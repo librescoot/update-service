@@ -77,7 +77,19 @@ type gateProbeResult struct {
 // system, and decides who owns a commit that is owed: the gate, or the ordinary
 // immediate-commit path. Redis is an output of this reconciliation, not its
 // source of truth.
+//
+// A failure publishes recovery-failed and leaves the updater refusing installs
+// for the life of the process, while it still serves status and commands.
 func (u *Updater) ReconcilePendingUpdate() (Reconciliation, error) {
+	rec, err := u.reconcilePendingUpdate()
+	if err != nil {
+		u.recoveryFailed = true
+		return Reconciliation{}, u.pendingCommitError(err)
+	}
+	return rec, nil
+}
+
+func (u *Updater) reconcilePendingUpdate() (Reconciliation, error) {
 	gated, settled, err := u.reconcileCommitGate()
 	if err != nil {
 		return Reconciliation{}, err

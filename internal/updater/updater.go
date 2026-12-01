@@ -107,6 +107,9 @@ type Updater struct {
 	// immediate re-check. Guarded by updateOpMu.
 	corruptRetried string
 
+	// recoveryFailed is set before Start when startup reconciliation failed.
+	recoveryFailed bool
+
 	// DBC orchestration (MDB-only)
 	orchestrateDBCMu      sync.RWMutex
 	orchestrateDBCEnabled bool
@@ -737,7 +740,8 @@ func (u *Updater) Start(rec Reconciliation) error {
 	menderNeedsReboot := rec.NeedsReboot
 	// Mender holds a pending artifact in either case. Nothing may install on top
 	// of it, and a pending-reboot status is not a completed update.
-	holdsPendingArtifact := menderNeedsReboot || rec.Gated != nil
+	// After a failed startup reconcile the rootfs state is unknown: hold it as pending.
+	holdsPendingArtifact := menderNeedsReboot || rec.Gated != nil || u.recoveryFailed
 
 	u.pruneCommitGateQuarantine()
 

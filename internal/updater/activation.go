@@ -20,11 +20,17 @@ func activationAttemptID() (string, error) {
 }
 
 func (u *Updater) hasUnresolvedActivation() bool {
+	if u.recoveryFailed {
+		return true
+	}
 	_, err := dbcstate.LoadActivationAttempt(u.activationAttempt)
 	return !errors.Is(err, os.ErrNotExist)
 }
 
 func (u *Updater) recordInstallIntent(path string) error {
+	if u.recoveryFailed {
+		return fmt.Errorf("startup recovery failed; installs are refused until it is reconciled")
+	}
 	if _, err := dbcstate.LoadActivationAttempt(u.activationAttempt); err == nil {
 		return fmt.Errorf("an unresolved activation attempt already exists")
 	} else if !errors.Is(err, os.ErrNotExist) {

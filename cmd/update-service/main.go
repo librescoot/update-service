@@ -223,9 +223,11 @@ func main() {
 	updater := updater.New(ctx, cfg, redisClient, inhibitorClient, powerClient, bootUpdater, logger)
 	defer updater.Close()
 
+	// Keep running on failure: the updater refuses installs but still serves
+	// status and commands, which a crash loop under systemd would not.
 	reconciliation, err := updater.ReconcilePendingUpdate()
 	if err != nil {
-		logger.Fatalf("Failed to reconcile pending update: %v", err)
+		logger.Printf("Failed to reconcile pending update; refusing installs until a later startup reconciles it: %v", err)
 	}
 
 	if err := updater.Start(reconciliation); err != nil {

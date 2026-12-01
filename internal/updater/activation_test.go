@@ -493,3 +493,41 @@ func TestCorruptFullImageIsDownloadedAgain(t *testing.T) {
 		})
 	}
 }
+
+// A failed startup reconcile keeps the service up but refuses installs and
+// keeps its recovery error, with or without an activation record.
+func TestFailedStartupReconcileRefusesInstalls(t *testing.T) {
+	for _, withRecord := range []bool{false, true} {
+		t.Run(map[bool]string{false: "no-record", true: "record"}[withRecord], func(t *testing.T) {
+			h := newActivationHarness(t, "mdb")
+			observe := h.u.observeUpdate
+			if withRecord {
+				h.attempt(t, "staged")
+				h.id = "boot-install"
+			} else {
+				h.u.observeUpdate = func() (mender.UpdateObservation, error) {
+					return mender.UpdateObservation{}, errors.New("mender-update show-artifact failed")
+				}
+			}
+			if _, err := h.u.ReconcilePendingUpdate(); err == nil {
+				t.Fatal("reconcile accepted unverifiable state")
+			}
+			if got := h.u.redis.GetClient().Raw().HGet(h.u.ctx, "ota", "error:mdb").Val(); got != "recovery-failed" {
+				t.Fatalf("error:mdb = %q, want recovery-failed", got)
+			}
+
+			// Settled evidence for the install check: only the failed reconcile refuses.
+			h.u.observeUpdate = observe
+			h.observation = mender.UpdateObservation{State: mender.StateNoUpdate, CommittedArtifact: h.origin.CommittedArtifact, CommittedVersion: "v1.3.1"}
+			if err := h.u.recordInstallIntent("new.mender"); err == nil {
+				t.Fatal("install allowed after a failed startup reconcile")
+			}
+			if err := h.u.recoverFromStuckState(false, false); err != nil {
+				t.Fatal(err)
+			}
+			if got, _ := h.u.status.GetStatus(h.u.ctx); got != status.StatusError {
+				t.Fatalf("status %s, want the recovery error retained", got)
+			}
+		})
+	}
+}
