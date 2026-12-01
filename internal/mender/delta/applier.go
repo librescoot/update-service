@@ -23,6 +23,11 @@ func (a *Applier) ApplyChain(ctx context.Context, oldMenderPath string, deltaPat
 	if err := a.verifyChainApplies(oldMenderPath, deltaPaths); err != nil {
 		return err
 	}
+	// Running out of space mid-assembly costs the same unpack and eMMC
+	// writes and then falls back to a full download anyway.
+	if err := a.checkFreeSpace(oldMenderPath, deltaPaths); err != nil {
+		return err
+	}
 
 	workDir, err := os.MkdirTemp(a.tempDir, "delta-chain-*")
 	if err != nil {

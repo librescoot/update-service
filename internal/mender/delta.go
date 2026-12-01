@@ -17,6 +17,10 @@ const defaultTempDir = "/data/ota/tmp"
 // being applied: nothing was attempted, so the staged base is untouched.
 var ErrDeltaBaseMismatch = delta.ErrBaseMismatch
 
+// ErrDeltaInsufficientSpace reports a chain refused before unpacking because
+// its peak disk use exceeds the free space under the temp dir.
+var ErrDeltaInsufficientSpace = delta.ErrInsufficientSpace
+
 // DeltaApplier handles applying delta updates to generate new mender files
 type DeltaApplier struct {
 	logger  *log.Logger

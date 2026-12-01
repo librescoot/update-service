@@ -2121,9 +2121,12 @@ func (u *Updater) applyLocalDeltaChainLocked(deltaPaths []string, checksum strin
 		}
 		u.logger.Printf("Delta apply failed: %v", err)
 		errType, errMsg := "delta-apply-failed", fmt.Sprintf("delta apply failed: %v", err)
-		if errors.Is(err, mender.ErrDeltaBaseMismatch) {
+		switch {
+		case errors.Is(err, mender.ErrDeltaBaseMismatch):
 			// Short on purpose: relayed to the phone through the ota hash.
 			errType, errMsg = "delta-base-mismatch", "delta built for a different base image"
+		case errors.Is(err, mender.ErrDeltaInsufficientSpace):
+			errType = "insufficient-space"
 		}
 		if err := u.status.SetError(u.ctx, errType, errMsg); err != nil {
 			u.logger.Printf("Failed to set error status: %v", err)

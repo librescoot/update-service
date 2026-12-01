@@ -32,13 +32,15 @@ type FileMeta struct {
 type ProgressCallback func(percent int, message string)
 
 type Applier struct {
-	logger  *log.Logger
-	tempDir string
+	logger    *log.Logger
+	tempDir   string
+	freeSpace func(path string) (int64, error)
 }
 
 func NewApplier(logger *log.Logger, tempDir string) *Applier {
 	return &Applier{
-		logger:  logger,
-		tempDir: tempDir,
+		logger:    logger,
+		tempDir:   tempDir,
+		freeSpace: statfsAvailable,
 	}
 }
