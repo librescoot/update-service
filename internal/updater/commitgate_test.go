@@ -623,6 +623,34 @@ func TestOpeningAWindowHoldsTheTrialBoot(t *testing.T) {
 	}
 }
 
+// An image that reboots before the gate records any waiting time must not hold
+// U-Boot's boot counter forever. From the third trial boot on the gate leaves it
+// counting, so the bootloader's boot limit reverts the slot.
+func TestRebootLoopStopsHoldingTheTrialBoot(t *testing.T) {
+	h := newGateHarness(t)
+	h.markStatusPendingReboot(t)
+	if _, err := h.updater.openGateMarker(h.gated()); err != nil {
+		t.Fatal(err)
+	}
+	for _, boot := range []string{"boot-b", "boot-c", "boot-d"} {
+		h.bootID = boot
+		rec, err := h.updater.ReconcilePendingUpdate()
+		if err != nil || rec.Gated == nil {
+			t.Fatalf("boot %s: reconciliation = %+v (err %v), want the window to continue", boot, rec, err)
+		}
+	}
+	if h.trialBoots != gateHeldTrialBoots {
+		t.Errorf("trial boot holds = %d, want %d", h.trialBoots, gateHeldTrialBoots)
+	}
+	marker, err := h.store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if marker.TrialBoots != 4 || marker.Waiting != 0 {
+		t.Errorf("marker trial boots = %d, waiting = %v, want 4 and 0", marker.TrialBoots, marker.Waiting)
+	}
+}
+
 // A second boot after a rollback was already requested means the rollback never
 // landed. Rebooting again would loop, so the gate stops and reports.
 func TestSecondBootAfterAnAttemptedRollbackDoesNotRebootAgain(t *testing.T) {

@@ -41,6 +41,9 @@ type Marker struct {
 	// BootID is the kernel boot ID the window is running in. A window can span
 	// boots: the component comes back on the same artifact and adopts the new one.
 	BootID string `json:"boot_id"`
+	// TrialBoots counts the boots that joined the window, including the first.
+	// It bounds how often the gate holds U-Boot's boot counter.
+	TrialBoots int `json:"trial_boots,omitempty"`
 	// FirstSeen is when the attempt began waiting. It is never rewritten.
 	FirstSeen time.Time `json:"first_seen"`
 	// Waiting is how long the gate has evaluated this attempt with the component

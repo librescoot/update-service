@@ -21,6 +21,11 @@ import (
 // how quickly a failing one is caught; nothing in the gate is time-critical.
 const commitGateTick = 15 * time.Second
 
+// gateHeldTrialBoots is how many boots of a window reset U-Boot's boot counter.
+// Later boots leave it counting, so an image that reboots before the gate can
+// reach a verdict is still reverted by the bootloader.
+const gateHeldTrialBoots = 2
+
 // Probe names. They are stable strings: a timeout publishes the name of the
 // probe that never became true, and those messages are read after the fact.
 const (
@@ -176,6 +181,7 @@ func (u *Updater) reconcileCommitGate() (*GatedCommit, bool, error) {
 		// only time the gate runs, is what bounds the attempt.
 		u.logger.Printf("Commit gate window for %s continues across a reboot", marker.Artifact)
 		marker.BootID = bootID
+		marker.TrialBoots++
 		marker.UpdatedAt = u.gateClock()
 		if err := u.recordGateWindow(marker); err != nil {
 			return nil, false, u.pendingCommitError(fmt.Errorf("record the rebooted commit gate window: %w", err))
@@ -347,6 +353,7 @@ func (u *Updater) openGateMarker(gated *GatedCommit) (commitgate.Marker, error) 
 		Artifact:       gated.Artifact,
 		PendingVersion: gated.PendingVersion,
 		BootID:         bootID,
+		TrialBoots:     1,
 		FirstSeen:      u.gateClock(),
 		Verdict:        commitgate.VerdictWaiting,
 	}
@@ -357,10 +364,15 @@ func (u *Updater) openGateMarker(gated *GatedCommit) (commitgate.Marker, error) 
 }
 
 // recordGateWindow saves the marker for a boot joining the window, then holds the
-// trial boot. Save first: a window the gate cannot record must not hold it.
+// trial boot. Save first: a window the gate cannot record must not hold it, and
+// the saved count is what stops the hold on a later boot.
 func (u *Updater) recordGateWindow(marker commitgate.Marker) error {
 	if err := u.saveGateMarker(marker); err != nil {
 		return err
+	}
+	if marker.TrialBoots > gateHeldTrialBoots {
+		u.logger.Printf("Commit gate leaves boot %d of %s to the bootloader's boot limit", marker.TrialBoots, marker.Artifact)
+		return nil
 	}
 	u.holdTrialBoot()
 	return nil
