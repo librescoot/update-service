@@ -154,7 +154,7 @@ func TestMDBRebootWithoutPreviousDBCUpdate(t *testing.T) {
 func TestMDBRebootHonorsUMSOwnership(t *testing.T) {
 	u, mr := newPendingCommitUpdater(t)
 	mr.HSet("ota", "reboot-owner:mdb", "ums")
-	if err := u.triggerMDBRebootIfUnowned(context.Background(), 0); err != nil {
+	if err := u.triggerMDBRebootIfUnowned(context.Background(), 0); !errors.Is(err, errMDBRebootOwnedByUMS) {
 		t.Fatal(err)
 	}
 	if mr.Exists("scooter:power") {
@@ -163,9 +163,10 @@ func TestMDBRebootHonorsUMSOwnership(t *testing.T) {
 }
 
 // A stale DBC status or an install in progress keeps the wait open only up to
-// its limit. The reboot stays owed and the next stand-by entry resumes it.
+// its limit, and a UMS claim ends it. The reboot stays owed and the next
+// stand-by entry resumes it.
 func TestMDBRebootWaitIsBoundedAndResumesOnStandby(t *testing.T) {
-	for _, blocker := range []string{"stale-dbc-status", "operation-running"} {
+	for _, blocker := range []string{"stale-dbc-status", "operation-running", "ums-claim"} {
 		t.Run(blocker, func(t *testing.T) {
 			limit := mdbRebootWaitLimit
 			mdbRebootWaitLimit = 50 * time.Millisecond
@@ -182,6 +183,9 @@ func TestMDBRebootWaitIsBoundedAndResumesOnStandby(t *testing.T) {
 			case "operation-running":
 				u.updateOpMu.Lock()
 				release = u.updateOpMu.Unlock
+			case "ums-claim":
+				mr.HSet("ota", "reboot-owner:mdb", "ums")
+				release = func() { mr.HSet("ota", "reboot-owner:mdb", "") }
 			}
 
 			if err := u.TriggerReboot("mdb", true); err != nil {

@@ -14,10 +14,15 @@ import (
 
 // mdbRebootWaitLimit bounds one MDB reboot wait. It covers a DBC update that
 // is still downloading when the MDB install finishes (download-max-duration
-// defaults to an hour) plus its install and activation. An expired wait leaves
-// the update pending-reboot and resumes at the next stand-by entry, so a stale
-// DBC status costs at most this long per stand-by episode.
+// defaults to an hour) plus its install and activation. An expired wait, like
+// one that yields to a UMS claim, leaves the update pending-reboot and resumes
+// at the next stand-by entry, so a stale DBC status costs at most this long
+// per stand-by episode.
 var mdbRebootWaitLimit = 2 * time.Hour
+
+// errMDBRebootOwnedByUMS ends a wait without a reboot. The request stays owed:
+// UMS may release its claim without rebooting, and nothing else would.
+var errMDBRebootOwnedByUMS = errors.New("MDB reboot is owned by UMS")
 
 type mdbRebootRequest struct {
 	required time.Duration
@@ -52,13 +57,20 @@ func (u *Updater) requestMDBReboot(manual bool, reporter *status.Reporter) error
 	if err != nil {
 		return fmt.Errorf("read MDB reboot owner: %w", err)
 	}
-	if owner == "ums" {
-		u.logger.Printf("MDB reboot is owned by UMS; leaving update pending")
-		return nil
-	}
 	req := mdbRebootRequest{required: 3 * time.Minute, reporter: reporter}
 	if manual {
 		req.required = 0
+	}
+	if owner == "ums" {
+		u.logger.Printf("MDB reboot is owned by UMS; leaving update pending")
+		u.mdbRebootMu.Lock()
+		if !u.mdbRebootWaiting {
+			u.mdbReboot = &req
+		}
+		u.mdbRebootMu.Unlock()
+		return nil
+	}
+	if manual {
 		u.logger.Printf("Preparing to reboot MDB (manually requested update). Rebooting as soon as vehicle is in 'stand-by'.")
 	} else {
 		u.logger.Printf("Preparing to reboot MDB. Waiting for vehicle to be in 'stand-by' state for at least %v.", req.required)
@@ -87,15 +99,16 @@ func (u *Updater) startMDBRebootWait(req mdbRebootRequest) {
 
 func (u *Updater) finishMDBRebootWait(req mdbRebootRequest, err error) {
 	expired := errors.Is(err, context.DeadlineExceeded) && u.ctx.Err() == nil
+	owned := errors.Is(err, errMDBRebootOwnedByUMS)
 	u.mdbRebootMu.Lock()
 	u.mdbRebootWaiting = false
-	if !expired {
+	if !expired && !owned {
 		u.mdbReboot = nil
 	}
 	u.mdbRebootMu.Unlock()
 
 	switch {
-	case err == nil || u.ctx.Err() != nil:
+	case err == nil || owned || u.ctx.Err() != nil:
 	case expired:
 		u.logger.Printf("MDB reboot still deferred after %v; update stays pending until the next stand-by entry", mdbRebootWaitLimit)
 	default:
@@ -207,7 +220,7 @@ func (u *Updater) triggerMDBRebootIfUnowned(ctx context.Context, requiredStandby
 		}
 		if _, err := os.Stat(umsMDBRebootOwnerPath); err == nil {
 			u.logger.Printf("MDB reboot is owned by UMS (local claim); leaving update pending")
-			return nil
+			return errMDBRebootOwnedByUMS
 		} else if !os.IsNotExist(err) {
 			return fmt.Errorf("read local MDB reboot owner: %w", err)
 		}
@@ -217,7 +230,7 @@ func (u *Updater) triggerMDBRebootIfUnowned(ctx context.Context, requiredStandby
 		if err == nil {
 			if state.Owner == "ums" {
 				u.logger.Printf("MDB reboot is owned by UMS; leaving update pending")
-				return nil
+				return errMDBRebootOwnedByUMS
 			}
 			if state.VehicleState != "stand-by" {
 				u.setStandbyStartTime(time.Time{})
