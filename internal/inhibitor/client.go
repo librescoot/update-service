@@ -100,22 +100,6 @@ func (c *Client) RemoveInhibit(id string) error {
 	return nil
 }
 
-// AddDownloadInhibit adds a download inhibit that delays power state changes
-// for up to 15 seconds while an update is downloading
-func (c *Client) AddDownloadInhibit(componentID string) error {
-	id := fmt.Sprintf("download:%s", componentID)
-	who := "update-service"
-	what := "power-state-change"
-	why := fmt.Sprintf("downloading update for %s", componentID)
-	return c.AddInhibit(id, who, what, why, TypeDelay, 15*time.Second)
-}
-
-// RemoveDownloadInhibit removes a download inhibit
-func (c *Client) RemoveDownloadInhibit(componentID string) error {
-	id := fmt.Sprintf("download:%s", componentID)
-	return c.RemoveInhibit(id)
-}
-
 // AddDownloadSuspendInhibit holds off idle suspend while a download is running.
 //
 // This has to be suspend-only, not delay: pm-service honours only block and
@@ -137,44 +121,14 @@ func (c *Client) RemoveDownloadSuspendInhibit(componentID string) error {
 	return c.RemoveInhibit(fmt.Sprintf("download-transfer:%s", componentID))
 }
 
-// AddPreparingInhibit adds a preparing inhibit that delays power state changes
-// for up to 30 seconds while delta application is in progress
-func (c *Client) AddPreparingInhibit(componentID string) error {
-	id := fmt.Sprintf("preparing:%s", componentID)
-	who := "update-service"
-	what := "power-state-change"
-	why := fmt.Sprintf("preparing update for %s", componentID)
-	return c.AddInhibit(id, who, what, why, TypeDelay, 30*time.Second)
-}
-
-// RemovePreparingInhibit removes a preparing inhibit
-func (c *Client) RemovePreparingInhibit(componentID string) error {
-	id := fmt.Sprintf("preparing:%s", componentID)
-	return c.RemoveInhibit(id)
-}
-
-// AddInstallInhibit adds an install inhibit that delays power state changes
-// for up to 60 seconds while an update is being installed
+// AddInstallInhibit blocks power transitions during a rootfs write. It has to
+// be block: pm-service does not honour delay inhibits, so anything weaker
+// leaves the write exposed to hibernation.
 func (c *Client) AddInstallInhibit(componentID string) error {
-	id := fmt.Sprintf("install:%s", componentID)
-	who := "update-service"
-	what := "power-state-change"
-	why := fmt.Sprintf("installing update for %s", componentID)
-	return c.AddInhibit(id, who, what, why, TypeDelay, 60*time.Second)
+	return c.AddInhibit("install:"+componentID, "update-service", "power-state-change",
+		fmt.Sprintf("installing update for %s", componentID), TypeBlock, 0)
 }
 
-// RemoveInstallInhibit removes an install inhibit
 func (c *Client) RemoveInstallInhibit(componentID string) error {
-	id := fmt.Sprintf("install:%s", componentID)
-	return c.RemoveInhibit(id)
-}
-
-// AddDBCInstallInhibit blocks power transitions during a DBC rootfs write.
-func (c *Client) AddDBCInstallInhibit() error {
-	return c.AddInhibit("install:dbc", "update-service", "power-state-change",
-		"installing update for dbc", TypeBlock, 0)
-}
-
-func (c *Client) RemoveDBCInstallInhibit() error {
-	return c.RemoveInhibit("install:dbc")
+	return c.RemoveInhibit("install:" + componentID)
 }

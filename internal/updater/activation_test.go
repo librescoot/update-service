@@ -238,7 +238,7 @@ func TestActivationInstallIntentPrecedesEveryInstall(t *testing.T) {
 	for _, component := range []string{"mdb", "dbc"} {
 		t.Run(component, func(t *testing.T) {
 			var events []string
-			u := newInstallGateTestUpdater(t, component, &fakeDBCInstallGuard{events: &events}, nil, &events)
+			u := newInstallGateTestUpdater(t, component, &fakeInstallGuard{events: &events}, nil, &events)
 			install := u.installArtifact
 			u.installArtifact = func(path string, cb mender.InstallProgressCallback) error {
 				a, err := dbcstate.LoadActivationAttempt(u.activationAttempt)
@@ -262,7 +262,7 @@ func TestActivationInstallFailsClosedBeforeWrite(t *testing.T) {
 	for _, kind := range []string{"marker-write", "quarantine", "quarantine-read", "no-identity", "bootenv"} {
 		t.Run(kind, func(t *testing.T) {
 			var events []string
-			u := newInstallGateTestUpdater(t, "mdb", nil, nil, &events)
+			u := newInstallGateTestUpdater(t, "mdb", &fakeInstallGuard{events: &[]string{}}, nil, &events)
 			switch kind {
 			case "marker-write":
 				u.activationAttempt = filepath.Join("/dev/null", "marker")

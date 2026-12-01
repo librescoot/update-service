@@ -49,12 +49,13 @@ func newStagedTestUpdater(t *testing.T, component string) (*Updater, *miniredis.
 	// applyDeltaChain with a stub.
 	mgr := mender.NewManager(t.TempDir(), func() mender.Budget { return mender.Budget{} }, logger)
 	u := &Updater{
-		config:    &config.Config{Component: component, DownloadDir: downloadDir, DryRun: true},
-		redis:     rc,
-		status:    status.NewReporter(rc.GetClient(), component, logger),
-		mender:    mgr,
-		inhibitor: inhibitor.New(rc.GetClient(), logger),
-		power:     power.New(rc.GetClient(), logger),
+		config:       &config.Config{Component: component, DownloadDir: downloadDir, DryRun: true},
+		redis:        rc,
+		status:       status.NewReporter(rc.GetClient(), component, logger),
+		mender:       mgr,
+		inhibitor:    inhibitor.New(rc.GetClient(), logger),
+		power:        power.New(rc.GetClient(), logger),
+		installGuard: inhibitor.New(rc.GetClient(), logger),
 		installArtifact: func(path string, progress mender.InstallProgressCallback) error {
 			*installs = append(*installs, path)
 			return nil
@@ -775,10 +776,9 @@ func TestHandleApplyStagedUpdatesDeltasWithoutBaseAreRefused(t *testing.T) {
 	}
 }
 
-// TestHandleApplyStagedUpdatesHoldsInstallNotPreparing observes the power-hold
-// handover at the instant the install runs: the install hold is present while
-// the preparing hold is already gone, so there is no window with neither.
-func TestHandleApplyStagedUpdatesHoldsInstallNotPreparing(t *testing.T) {
+// TestHandleApplyStagedUpdatesBlocksDuringInstall observes the power hold at
+// the instant the install runs.
+func TestHandleApplyStagedUpdatesBlocksDuringInstall(t *testing.T) {
 	u, mr, installs := newStagedTestUpdater(t, "mdb")
 	dir := u.mender.GetDownloadDir()
 	mr.HSet("version:mdb", "version_id", "nightly-20260101T000000")
@@ -787,11 +787,10 @@ func TestHandleApplyStagedUpdatesHoldsInstallNotPreparing(t *testing.T) {
 	writeBaseMender(t, dir, "librescoot-unu-mdb-nightly-20260101T000000.mender", baseSum)
 	writeDeltaFile(t, dir, "librescoot-unu-mdb-nightly-20260102T000000.delta", baseSum, strings.Repeat("b", 64))
 
-	var installHold, preparingHold bool
+	var installHold string
 	u.installArtifact = func(path string, progress mender.InstallProgressCallback) error {
 		*installs = append(*installs, path)
-		installHold = mr.HGet(inhibitor.InhibitHashKey, "install:mdb") != ""
-		preparingHold = mr.HGet(inhibitor.InhibitHashKey, "preparing:mdb") != ""
+		installHold = mr.HGet(inhibitor.InhibitHashKey, "install:mdb")
 		return nil
 	}
 	// The real applier needs xdelta3 and a real base image; only the install
@@ -808,11 +807,8 @@ func TestHandleApplyStagedUpdatesHoldsInstallNotPreparing(t *testing.T) {
 	if len(*installs) == 0 {
 		t.Fatal("install did not run")
 	}
-	if !installHold {
-		t.Error("install hold is absent at install time")
-	}
-	if preparingHold {
-		t.Error("preparing hold is still present at install time")
+	if !strings.Contains(installHold, `"type":"block"`) {
+		t.Errorf("install hold at install time = %q, want a block inhibit", installHold)
 	}
 }
 

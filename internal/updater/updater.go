@@ -27,9 +27,9 @@ import (
 	"github.com/librescoot/update-service/internal/version"
 )
 
-type dbcInstallGuard interface {
-	AddDBCInstallInhibit() error
-	RemoveDBCInstallInhibit() error
+type installGuard interface {
+	AddInstallInhibit(component string) error
+	RemoveInstallInhibit(component string) error
 }
 
 // Updater represents the component-aware update orchestrator
@@ -46,7 +46,7 @@ type Updater struct {
 	rollbackUpdate    func() error
 	installArtifact   func(string, mender.InstallProgressCallback) error
 	applyDeltaChain   func(context.Context, []string, []string, string, mender.DeltaProgressCallback) (string, error)
-	dbcInstallGuard   dbcInstallGuard
+	installGuard      installGuard
 	localReboot       func() error
 	localBootUpdate   func()
 	dbcStateCache     string
@@ -140,18 +140,16 @@ func (u *Updater) menderInstallProgressCb() mender.InstallProgressCallback {
 	}
 }
 
-// installMender blocks power transitions during every DBC rootfs write.
+// installMender blocks power transitions during every rootfs write.
 func (u *Updater) installMender(path string) error {
-	if u.config.Component == "dbc" {
-		if err := u.dbcInstallGuard.AddDBCInstallInhibit(); err != nil {
-			return fmt.Errorf("add DBC install inhibit: %w", err)
-		}
-		defer func() {
-			if err := u.dbcInstallGuard.RemoveDBCInstallInhibit(); err != nil {
-				u.logger.Printf("Failed to remove DBC install inhibit: %v", err)
-			}
-		}()
+	if err := u.installGuard.AddInstallInhibit(u.config.Component); err != nil {
+		return fmt.Errorf("add %s install inhibit: %w", u.config.Component, err)
 	}
+	defer func() {
+		if err := u.installGuard.RemoveInstallInhibit(u.config.Component); err != nil {
+			u.logger.Printf("Failed to remove %s install inhibit: %v", u.config.Component, err)
+		}
+	}()
 
 	if err := u.recordInstallIntent(path); err != nil {
 		return fmt.Errorf("persist activation intent before install: %w", err)
@@ -234,7 +232,7 @@ func New(ctx context.Context, cfg *config.Config, redisClient *redis.Client, inh
 		rollbackUpdate:  manager.Rollback,
 		installArtifact: manager.Install,
 		applyDeltaChain: manager.ApplyDownloadedDeltaChain,
-		dbcInstallGuard: inhibitorClient,
+		installGuard:    inhibitorClient,
 		localReboot: func() error {
 			return localRebootCommand().Run()
 		},
@@ -780,11 +778,9 @@ func (u *Updater) Start(rec Reconciliation) error {
 		u.logger.Printf("Warning: Failed to clear stale boot install inhibit: %v", err)
 	}
 
-	// Clear a DBC install block left by an unclean exit.
-	if u.config.Component == "dbc" {
-		if err := u.inhibitor.RemoveDBCInstallInhibit(); err != nil {
-			u.logger.Printf("Warning: Failed to clear stale DBC install inhibit: %v", err)
-		}
+	// Clear an install block left by an unclean exit.
+	if err := u.inhibitor.RemoveInstallInhibit(u.config.Component); err != nil {
+		u.logger.Printf("Warning: Failed to clear stale install inhibit: %v", err)
 	}
 
 	// Recover from any stuck status on startup
@@ -1622,21 +1618,6 @@ func (u *Updater) installLocalFullImage(source, checksum string) {
 		return
 	}
 
-	// The install hold must cover the checksum verification below, which reads
-	// the whole artifact, exactly as it did when this tail lived in
-	// handleUpdateFromFile. installAssembledAndReboot takes the same hold again
-	// (idempotent) and removes it on the way out.
-	if u.config.Component == "mdb" {
-		if err := u.inhibitor.AddInstallInhibit(u.config.Component); err != nil {
-			u.logger.Printf("Failed to add install inhibit: %v", err)
-		}
-		defer func() {
-			if err := u.inhibitor.RemoveInstallInhibit(u.config.Component); err != nil {
-				u.logger.Printf("Failed to remove install inhibit: %v", err)
-			}
-		}()
-	}
-
 	if u.config.Component == "dbc" {
 		u.logger.Printf("Starting DBC file update - sending start-dbc command")
 		if err := u.redis.PushUpdateCommand("start-dbc"); err != nil {
@@ -2084,17 +2065,6 @@ func (u *Updater) applyLocalDeltaChainLocked(deltaPaths []string, checksum strin
 		return
 	}
 
-	if u.config.Component == "mdb" {
-		if err := u.inhibitor.AddPreparingInhibit(u.config.Component); err != nil {
-			u.logger.Printf("Failed to add preparing inhibit: %v", err)
-		}
-		defer func() {
-			if err := u.inhibitor.RemovePreparingInhibit(u.config.Component); err != nil {
-				u.logger.Printf("Failed to remove preparing inhibit: %v", err)
-			}
-		}()
-	}
-
 	if u.config.Component == "dbc" {
 		u.logger.Printf("Starting DBC delta update - sending start-dbc command")
 		if err := u.redis.PushUpdateCommand("start-dbc"); err != nil {
@@ -2198,23 +2168,6 @@ func (u *Updater) installAssembledAndReboot(menderPath string, handleInstallErro
 		}
 	}
 
-	if u.config.Component == "mdb" {
-		// Take the install hold before releasing the preparing hold, so there
-		// is no window with neither (the ordering used everywhere else in this
-		// file, e.g. the URL path and the release-channel delta path).
-		if err := u.inhibitor.AddInstallInhibit(u.config.Component); err != nil {
-			u.logger.Printf("Failed to add install inhibit: %v", err)
-		}
-		if err := u.inhibitor.RemovePreparingInhibit(u.config.Component); err != nil {
-			u.logger.Printf("Failed to remove preparing inhibit: %v", err)
-		}
-		defer func() {
-			if err := u.inhibitor.RemoveInstallInhibit(u.config.Component); err != nil {
-				u.logger.Printf("Failed to remove install inhibit: %v", err)
-			}
-		}()
-	}
-
 	if err := u.installMender(menderPath); err != nil {
 		u.logger.Printf("Failed to install update from file %s: %v", menderPath, err)
 		if handleInstallError != nil && handleInstallError(err) {
@@ -2284,21 +2237,6 @@ func (u *Updater) handleUpdateFromURL(url string) {
 		defer u.completeDBCLifecycleIfSafe()
 	}
 
-	// Add download inhibit (MDB only, vehicle-service handles DBC power)
-	if u.config.Component == "mdb" {
-		if err := u.inhibitor.AddDownloadInhibit(u.config.Component); err != nil {
-			u.logger.Printf("Failed to add download inhibit: %v", err)
-		}
-		defer func() {
-			if err := u.inhibitor.RemoveDownloadInhibit(u.config.Component); err != nil {
-				u.logger.Printf("Failed to remove download inhibit: %v", err)
-			}
-			if err := u.inhibitor.RemoveInstallInhibit(u.config.Component); err != nil {
-				u.logger.Printf("Failed to remove install inhibit: %v", err)
-			}
-		}()
-	}
-
 	u.logger.Printf("Processing update from URL: %s", source)
 
 	updateMethod := u.getUpdateMethod()
@@ -2356,15 +2294,6 @@ func (u *Updater) handleUpdateFromURL(url string) {
 			return
 		}
 
-		if u.config.Component == "mdb" {
-			if err := u.inhibitor.AddInstallInhibit(u.config.Component); err != nil {
-				u.logger.Printf("Failed to add install inhibit: %v", err)
-			}
-			if err := u.inhibitor.RemoveDownloadInhibit(u.config.Component); err != nil {
-				u.logger.Printf("Failed to remove download inhibit: %v", err)
-			}
-		}
-
 		if err := u.installMender(filePath); err != nil {
 			u.logger.Printf("Failed to install update: %v", err)
 
@@ -2398,12 +2327,6 @@ func (u *Updater) handleUpdateFromURL(url string) {
 
 		if err := u.status.SetPendingReboot(u.ctx); err != nil {
 			u.logger.Printf("Failed to set pending-reboot status: %v", err)
-		}
-
-		if u.config.Component == "mdb" {
-			if err := u.inhibitor.RemoveInstallInhibit(u.config.Component); err != nil {
-				u.logger.Printf("Failed to remove install inhibit: %v", err)
-			}
 		}
 
 		u.logger.Printf("Update installation complete, system will reboot to apply changes")
@@ -2658,9 +2581,8 @@ func (u *Updater) startHeartbeat() func() {
 // returns the release function. The caller must defer the result on every
 // path: a leaked inhibit keeps the MDB awake indefinitely.
 //
-// Unlike AddDownloadInhibit, this is not gated to the mdb component: the DBC
-// downloads over the MDB's modem, so the MDB must stay awake for a DBC
-// transfer too.
+// It is not gated to the mdb component: the DBC downloads over the MDB's
+// modem, so the MDB must stay awake for a DBC transfer too.
 //
 // download-max-duration is the wall-clock cap that bounds how long this hold
 // can possibly last; 0 disables it. Taking the inhibit anyway with no cap in
@@ -3393,26 +3315,12 @@ func (u *Updater) performUpdateLocked(release Release, assetURL string, manual b
 		}
 	}
 
-	if u.config.Component == "mdb" {
-		if err := u.inhibitor.AddDownloadInhibit(u.config.Component); err != nil {
-			u.logger.Printf("Failed to add download inhibit: %v", err)
-		}
-	}
-
 	// Request ondemand CPU governor for optimal download performance
 	if err := u.power.RequestOndemandGovernor(); err != nil {
 		u.logger.Printf("Failed to request ondemand governor: %v", err)
 	}
 
 	defer func() {
-		if u.config.Component == "mdb" {
-			if err := u.inhibitor.RemoveDownloadInhibit(u.config.Component); err != nil {
-				u.logger.Printf("Failed to remove download inhibit: %v", err)
-			}
-			if err := u.inhibitor.RemoveInstallInhibit(u.config.Component); err != nil {
-				u.logger.Printf("Failed to remove install inhibit: %v", err)
-			}
-		}
 		if u.config.Component == "dbc" {
 			u.completeDBCLifecycleIfSafe()
 		}
@@ -3476,19 +3384,10 @@ func (u *Updater) performUpdateLocked(release Release, assetURL string, manual b
 	// This ensures the 3-minute standby requirement starts fresh from the current state
 	u.revalidateStandbyState()
 
-	// Step 3: Set installing status and swap inhibitors
+	// Step 3: Set installing status
 	if err := u.status.SetInstalling(u.ctx); err != nil {
 		u.logger.Printf("Failed to set installing status: %v", err)
 		return
-	}
-
-	if u.config.Component == "mdb" {
-		if err := u.inhibitor.AddInstallInhibit(u.config.Component); err != nil {
-			u.logger.Printf("Failed to add install inhibit: %v", err)
-		}
-		if err := u.inhibitor.RemoveDownloadInhibit(u.config.Component); err != nil {
-			u.logger.Printf("Failed to remove download inhibit: %v", err)
-		}
 	}
 
 	// Step 4: Install the update
@@ -3531,12 +3430,6 @@ func (u *Updater) performUpdateLocked(release Release, assetURL string, manual b
 	// Step 5: Set pending-reboot status and prepare for reboot
 	if err := u.status.SetPendingReboot(u.ctx); err != nil {
 		u.logger.Printf("Failed to set pending-reboot status: %v", err)
-	}
-
-	if u.config.Component == "mdb" {
-		if err := u.inhibitor.RemoveInstallInhibit(u.config.Component); err != nil {
-			u.logger.Printf("Failed to remove install inhibit: %v", err)
-		}
 	}
 
 	// Step 6: Trigger reboot (component will reboot automatically or system will reboot)
@@ -3766,30 +3659,12 @@ func (u *Updater) performDeltaUpdate(releases []Release, currentVersion, variant
 		}
 	}
 
-	// Add power inhibit (MDB only, vehicle-service handles DBC power)
-	if u.config.Component == "mdb" {
-		if err := u.inhibitor.AddDownloadInhibit(u.config.Component); err != nil {
-			u.logger.Printf("Failed to add download inhibit: %v", err)
-		}
-	}
-
 	// Request ondemand CPU governor
 	if err := u.power.RequestOndemandGovernor(); err != nil {
 		u.logger.Printf("Failed to request ondemand governor: %v", err)
 	}
 
 	defer func() {
-		if u.config.Component == "mdb" {
-			if err := u.inhibitor.RemoveDownloadInhibit(u.config.Component); err != nil {
-				u.logger.Printf("Failed to remove download inhibit: %v", err)
-			}
-			if err := u.inhibitor.RemovePreparingInhibit(u.config.Component); err != nil {
-				u.logger.Printf("Failed to remove preparing inhibit: %v", err)
-			}
-			if err := u.inhibitor.RemoveInstallInhibit(u.config.Component); err != nil {
-				u.logger.Printf("Failed to remove install inhibit: %v", err)
-			}
-		}
 		if u.config.Component == "dbc" {
 			u.completeDBCLifecycleIfSafe()
 		}
@@ -3933,16 +3808,6 @@ func (u *Updater) performDeltaUpdate(releases []Release, currentVersion, variant
 		u.logger.Printf("Failed to set preparing status: %v", err)
 	}
 
-	// Swap inhibitors: preparing inhibit replaces download inhibit
-	if u.config.Component == "mdb" {
-		if err := u.inhibitor.AddPreparingInhibit(u.config.Component); err != nil {
-			u.logger.Printf("Failed to add preparing inhibit: %v", err)
-		}
-		if err := u.inhibitor.RemoveDownloadInhibit(u.config.Component); err != nil {
-			u.logger.Printf("Failed to remove download inhibit: %v", err)
-		}
-	}
-
 	// Step 3: Apply all deltas in a single unpack/repack cycle
 	deltaPaths := make([]string, len(downloads))
 	deltaVersions := make([]string, len(downloads))
@@ -4066,17 +3931,9 @@ func (u *Updater) performDeltaUpdate(releases []Release, currentVersion, variant
 		return
 	}
 
-	// Step 4: Install the update, swap from preparing to install inhibitor
+	// Step 4: Install the update
 	if err := u.status.SetInstalling(u.ctx); err != nil {
 		u.logger.Printf("Failed to set installing status: %v", err)
-	}
-	if u.config.Component == "mdb" {
-		if err := u.inhibitor.AddInstallInhibit(u.config.Component); err != nil {
-			u.logger.Printf("Failed to add install inhibit: %v", err)
-		}
-		if err := u.inhibitor.RemovePreparingInhibit(u.config.Component); err != nil {
-			u.logger.Printf("Failed to remove preparing inhibit: %v", err)
-		}
 	}
 	if err := u.installMender(finalMenderPath); err != nil {
 		u.logger.Printf("Failed to install delta-generated update: %v", err)
@@ -4117,12 +3974,6 @@ func (u *Updater) performDeltaUpdate(releases []Release, currentVersion, variant
 	// Step 5: Set pending-reboot status and prepare for reboot
 	if err := u.status.SetPendingReboot(u.ctx); err != nil {
 		u.logger.Printf("Failed to set pending-reboot status: %v", err)
-	}
-
-	if u.config.Component == "mdb" {
-		if err := u.inhibitor.RemoveInstallInhibit(u.config.Component); err != nil {
-			u.logger.Printf("Failed to remove install inhibit: %v", err)
-		}
 	}
 
 	// Step 6: Trigger reboot

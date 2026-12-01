@@ -135,7 +135,7 @@ func TestTriggerRebootKeepsActivationMarkerOnLocalRebootError(t *testing.T) {
 // An unresolved earlier attempt must be reconciled before a fresh install.
 func TestFreshInstallRejectsUnresolvedActivationMarker(t *testing.T) {
 	events := []string{}
-	u := newInstallGateTestUpdater(t, "dbc", &fakeDBCInstallGuard{events: &events}, nil, &events)
+	u := newInstallGateTestUpdater(t, "dbc", &fakeInstallGuard{events: &events}, nil, &events)
 	u.activationAttempt = filepath.Join(t.TempDir(), "dbc-activation-attempt")
 	if err := dbcstate.SaveActivationAttempt(u.activationAttempt, dbcstate.ActivationAttempt{
 		Artifact: pendingArtifact,

@@ -81,23 +81,23 @@ func TestRemoveLegacyOtaFiles_SkipsActiveDownloadDir(t *testing.T) {
 	}
 }
 
-type fakeDBCInstallGuard struct {
+type fakeInstallGuard struct {
 	events    *[]string
 	addErr    error
 	removeErr error
 }
 
-func (g *fakeDBCInstallGuard) AddDBCInstallInhibit() error {
-	*g.events = append(*g.events, "add")
+func (g *fakeInstallGuard) AddInstallInhibit(component string) error {
+	*g.events = append(*g.events, "add:"+component)
 	return g.addErr
 }
 
-func (g *fakeDBCInstallGuard) RemoveDBCInstallInhibit() error {
-	*g.events = append(*g.events, "remove")
+func (g *fakeInstallGuard) RemoveInstallInhibit(component string) error {
+	*g.events = append(*g.events, "remove:"+component)
 	return g.removeErr
 }
 
-func newInstallGateTestUpdater(t *testing.T, component string, guard dbcInstallGuard, installErr error, events *[]string) *Updater {
+func newInstallGateTestUpdater(t *testing.T, component string, guard installGuard, installErr error, events *[]string) *Updater {
 	t.Helper()
 	u, _ := newPendingCommitUpdater(t)
 	u.config.Component = component
@@ -123,7 +123,7 @@ func newInstallGateTestUpdater(t *testing.T, component string, guard dbcInstallG
 		}
 		return o, nil
 	}
-	u.dbcInstallGuard = guard
+	u.installGuard = guard
 	u.installArtifact = func(path string, progress mender.InstallProgressCallback) error {
 		*events = append(*events, "install:"+path)
 		if progress == nil {
@@ -135,56 +135,48 @@ func newInstallGateTestUpdater(t *testing.T, component string, guard dbcInstallG
 	return u
 }
 
-func TestInstallMenderDBCOrdersBlockAroundInstall(t *testing.T) {
-	var events []string
-	guard := &fakeDBCInstallGuard{events: &events}
-	u := newInstallGateTestUpdater(t, "dbc", guard, nil, &events)
+func TestInstallMenderOrdersBlockAroundInstall(t *testing.T) {
+	for _, component := range []string{"mdb", "dbc"} {
+		t.Run(component, func(t *testing.T) {
+			var events []string
+			guard := &fakeInstallGuard{events: &events}
+			u := newInstallGateTestUpdater(t, component, guard, nil, &events)
 
-	if err := u.installMender("image.mender"); err != nil {
-		t.Fatalf("installMender() failed: %v", err)
-	}
-	if got, want := strings.Join(events, ","), "add,install:image.mender,remove"; got != want {
-		t.Errorf("events = %q, want %q", got, want)
+			if err := u.installMender("image.mender"); err != nil {
+				t.Fatalf("installMender() failed: %v", err)
+			}
+			want := "add:" + component + ",install:image.mender,remove:" + component
+			if got := strings.Join(events, ","); got != want {
+				t.Errorf("events = %q, want %q", got, want)
+			}
+		})
 	}
 }
 
-func TestInstallMenderDBCRejectsInstallWithoutBlock(t *testing.T) {
+func TestInstallMenderRejectsInstallWithoutBlock(t *testing.T) {
 	var events []string
 	blockErr := errors.New("redis unavailable")
-	guard := &fakeDBCInstallGuard{events: &events, addErr: blockErr}
-	u := newInstallGateTestUpdater(t, "dbc", guard, nil, &events)
+	guard := &fakeInstallGuard{events: &events, addErr: blockErr}
+	u := newInstallGateTestUpdater(t, "mdb", guard, nil, &events)
 
 	if err := u.installMender("image.mender"); !errors.Is(err, blockErr) {
 		t.Fatalf("installMender() error = %v, want wrapped block error", err)
 	}
-	if got, want := strings.Join(events, ","), "add"; got != want {
+	if got, want := strings.Join(events, ","), "add:mdb"; got != want {
 		t.Errorf("events = %q, want %q (installer must not run)", got, want)
 	}
 }
 
-func TestInstallMenderDBCReleasesBlockAfterInstallFailure(t *testing.T) {
+func TestInstallMenderReleasesBlockAfterInstallFailure(t *testing.T) {
 	var events []string
 	installErr := errors.New("mender failed")
-	guard := &fakeDBCInstallGuard{events: &events}
+	guard := &fakeInstallGuard{events: &events}
 	u := newInstallGateTestUpdater(t, "dbc", guard, installErr, &events)
 
 	if err := u.installMender("image.mender"); !errors.Is(err, installErr) {
 		t.Fatalf("installMender() error = %v, want install error", err)
 	}
-	if got, want := strings.Join(events, ","), "add,install:image.mender,remove"; got != want {
-		t.Errorf("events = %q, want %q", got, want)
-	}
-}
-
-func TestInstallMenderMDBDoesNotUseDBCBlock(t *testing.T) {
-	var events []string
-	guard := &fakeDBCInstallGuard{events: &events}
-	u := newInstallGateTestUpdater(t, "mdb", guard, nil, &events)
-
-	if err := u.installMender("image.mender"); err != nil {
-		t.Fatalf("installMender() failed: %v", err)
-	}
-	if got, want := strings.Join(events, ","), "install:image.mender"; got != want {
+	if got, want := strings.Join(events, ","), "add:dbc,install:image.mender,remove:dbc"; got != want {
 		t.Errorf("events = %q, want %q", got, want)
 	}
 }

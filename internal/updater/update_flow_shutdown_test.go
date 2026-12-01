@@ -41,14 +41,15 @@ func newUpdateFlowUpdater(t *testing.T) (*Updater, *miniredis.Miniredis) {
 	t.Cleanup(func() { _ = rc.Close() })
 	logger := log.New(io.Discard, "", 0)
 	u := &Updater{
-		config:     &config.Config{Component: "mdb"},
-		redis:      rc,
-		status:     status.NewReporter(rc.GetClient(), "mdb", logger),
-		bootStatus: status.NewReporter(rc.GetClient(), "mdb-boot", logger),
-		inhibitor:  inhibitor.New(rc.GetClient(), logger),
-		logger:     logger,
-		mender:     mender.NewManager(t.TempDir(), func() mender.Budget { return mender.Budget{} }, logger),
-		ctx:        context.Background(),
+		config:       &config.Config{Component: "mdb"},
+		redis:        rc,
+		status:       status.NewReporter(rc.GetClient(), "mdb", logger),
+		bootStatus:   status.NewReporter(rc.GetClient(), "mdb-boot", logger),
+		inhibitor:    inhibitor.New(rc.GetClient(), logger),
+		installGuard: inhibitor.New(rc.GetClient(), logger),
+		logger:       logger,
+		mender:       mender.NewManager(t.TempDir(), func() mender.Budget { return mender.Budget{} }, logger),
+		ctx:          context.Background(),
 	}
 	dir := t.TempDir()
 	u.activationAttempt = filepath.Join(dir, "activation")
