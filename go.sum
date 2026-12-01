@@ -14,8 +14,8 @@ github.com/klauspost/compress v1.20.6-0.20261128103711-74890e2e39fc h1:1ZJl+5Q0f
 github.com/klauspost/compress v1.20.6-0.20261128103711-74890e2e39fc/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
 github.com/klauspost/cpuid/v2 v2.0.9 h1:lgaqFMSdTdQYdZ04uHyN2d/eKdOMyi2YLSvlQIBFYa4=
 github.com/klauspost/cpuid/v2 v2.0.9/go.mod h1:FInQzS24/EEf25PyTYn52gqo7WaD8xa0213Md/qVLRg=
-github.com/librescoot/librescoot-mender-status v0.1.0 h1:nQNlwwka1gDYGCCVAvLxCj2UsHC/C41RNem5ZpJS1hQ=
-github.com/librescoot/librescoot-mender-status v0.1.0/go.mod h1:BadhSjAJaipOAOST6Q1O5ViJbZlcaWxOZi8deTVxHjQ=
+github.com/librescoot/librescoot-mender-status v0.1.1 h1:fslltNCrR7wcYyOEBaI5UBbn58+54/6GUt0R8zXXAQI=
+github.com/librescoot/librescoot-mender-status v0.1.1/go.mod h1:BadhSjAJaipOAOST6Q1O5ViJbZlcaWxOZi8deTVxHjQ=
 github.com/librescoot/redis-ipc v0.15.5-0.20261111175103-0bca8184dc69 h1:rSqDRuBHJV3pb8pFpPV8vKfmwllgaeWCR5srFuK7ibA=
 github.com/librescoot/redis-ipc v0.15.5-0.20261111175103-0bca8184dc69/go.mod h1:uvlJaUd1WzRMjZy7dYCHJ6qphCDeYD5orGK9CLudv1Q=
 github.com/pmezard/go-difflib v1.0.0 h1:4DBwDE0NGyQoBHbLQYPwSUPoCMWR5BEzIk/f1lZbAQM=
