@@ -103,6 +103,9 @@ type Updater struct {
 	// pending-file install used to race with a concurrent `check-now` delta, and
 	// the file install's `complete-dbc` would cut dashboard power mid-delta.
 	updateOpMu sync.Mutex
+	// corruptRetried is the last deleted corrupt file that triggered an
+	// immediate re-check. Guarded by updateOpMu.
+	corruptRetried string
 
 	// DBC orchestration (MDB-only)
 	orchestrateDBCMu      sync.RWMutex
@@ -576,7 +579,7 @@ func (u *Updater) finalizeRolledBackActivation(observation mender.UpdateObservat
 		!settledBoot(boot) || boot.RunningSlot != attempt.OriginalSlot || boot.OtherSlot != attempt.TargetSlot {
 		return u.pendingCommitError(fmt.Errorf("rollback did not leave verified committed rootfs and boot selection (%v)", err))
 	}
-	return u.finishFailedActivation(attempt, "rolled-back")
+	return u.finishFailedActivation(attempt)
 }
 
 // completeDBCLifecycleIfSafe releases the MDB-owned lifecycle only when the
@@ -1667,7 +1670,7 @@ func (u *Updater) installLocalFullImage(source, checksum string) {
 			return false
 		}
 		u.logger.Printf("Deleted corrupted file, restarting update check")
-		u.restartCheckAfterCorruptFile(true)
+		u.restartCheckAfterCorruptFile(source, true)
 		return true
 	}, nil, true, "")
 }
@@ -2373,7 +2376,7 @@ func (u *Updater) handleUpdateFromURL(url string) {
 					u.logger.Printf("Warning: Failed to delete corrupted file: %v", removeErr)
 				} else {
 					u.logger.Printf("Deleted corrupted file, restarting update check")
-					u.restartCheckAfterCorruptFile(true)
+					u.restartCheckAfterCorruptFile(filePath, true)
 					return
 				}
 			}
@@ -2711,14 +2714,17 @@ func (p *progressTracker) gained() int64 {
 // With CheckInterval=0 (auto-checks disabled), we don't self-trigger and
 // wait for the next manual trigger. The manual flag carries the origin of
 // the failed update into the restarted check (see checkForUpdates).
-func (u *Updater) restartCheckAfterCorruptFile(manual bool) {
+func (u *Updater) restartCheckAfterCorruptFile(path string, manual bool) {
 	if err := u.status.SetIdle(u.ctx); err != nil {
 		u.logger.Printf("Failed to clear status after corrupt file: %v", err)
 		return
 	}
-	if u.config.CheckInterval == 0 {
+	// One immediate retry per file: an artifact published corrupt would
+	// otherwise be downloaded in a loop. Scheduled checks still retry it.
+	if u.config.CheckInterval == 0 || u.corruptRetried == path {
 		return
 	}
+	u.corruptRetried = path
 	u.wg.Add(1)
 	go func() {
 		defer u.wg.Done()
@@ -3498,7 +3504,7 @@ func (u *Updater) performUpdateLocked(release Release, assetURL string, manual b
 				u.logger.Printf("Warning: Failed to delete corrupted file: %v", removeErr)
 			} else {
 				u.logger.Printf("Deleted corrupted file, restarting update check")
-				u.restartCheckAfterCorruptFile(manual)
+				u.restartCheckAfterCorruptFile(filePath, manual)
 				return
 			}
 		}
@@ -4084,7 +4090,7 @@ func (u *Updater) performDeltaUpdate(releases []Release, currentVersion, variant
 				u.logger.Printf("Warning: Failed to delete corrupted file: %v", removeErr)
 			} else {
 				u.logger.Printf("Deleted corrupted file, restarting update check")
-				u.restartCheckAfterCorruptFile(manual)
+				u.restartCheckAfterCorruptFile(finalMenderPath, manual)
 				return
 			}
 		}

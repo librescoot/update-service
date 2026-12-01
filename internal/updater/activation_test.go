@@ -2,11 +2,17 @@ package updater
 
 import (
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/librescoot/update-service/internal/backoff"
 	"github.com/librescoot/update-service/internal/commitgate"
 	"github.com/librescoot/update-service/internal/dbcstate"
 	"github.com/librescoot/update-service/internal/mender"
@@ -369,5 +375,121 @@ func TestActivationQuarantineAllowsNewerCandidate(t *testing.T) {
 	releases := h.u.withoutGateRejectedReleases([]Release{{TagName: "v1.4.0"}, {TagName: "v1.5.0"}})
 	if len(releases) != 1 || releases[0].TagName != "v1.5.0" {
 		t.Fatal("wrong release quarantine", releases)
+	}
+}
+
+func TestActivationQuarantinesOnlyABootedImage(t *testing.T) {
+	cases := []struct {
+		name, phase, boot string
+		quarantined       bool
+	}{
+		{"install failed in the same boot", "installing", "boot-install", false},
+		{"install interrupted by a reboot", "installing", "boot-new", false},
+		{"staged and discarded before a reboot", "staged", "boot-install", false},
+		{"staged and reverted by the bootloader", "staged", "boot-new", true},
+		{"gate rollback landed", "rolling-back", "boot-new", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newActivationHarness(t, "mdb")
+			h.attempt(t, tc.phase)
+			h.id = tc.boot
+			h.observation = mender.UpdateObservation{State: mender.StateNoUpdate, CommittedArtifact: h.origin.CommittedArtifact, CommittedVersion: "v1.3.1"}
+			if err := h.u.status.SetInstalling(h.u.ctx); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.u.ReconcilePendingUpdate(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := dbcstate.LoadActivationAttempt(h.u.activationAttempt); !os.IsNotExist(err) {
+				t.Fatal("attempt not closed", err)
+			}
+			last, err := dbcstate.LoadActivationAttempt(h.u.activationAttempt + ".last")
+			wantPhase := map[bool]string{false: "not-staged", true: "rolled-back"}[tc.quarantined]
+			if err != nil || last.Phase != wantPhase || last.ObservedBootID != tc.boot {
+				t.Fatalf("outcome=%+v err=%v, want phase %s", last, err, wantPhase)
+			}
+			rejected, err := h.u.gateStore.Quarantined(h.origin.Artifact)
+			if err != nil || rejected != tc.quarantined {
+				t.Fatalf("quarantined=%v err=%v, want %v", rejected, err, tc.quarantined)
+			}
+			got, _ := h.u.status.GetStatus(h.u.ctx)
+			if tc.quarantined != (got == status.StatusError) {
+				t.Fatalf("status %s after quarantined=%v outcome", got, tc.quarantined)
+			}
+			err = h.u.recordInstallIntent("same.mender")
+			if tc.quarantined != (err != nil) {
+				t.Fatalf("reinstall of the same artifact: %v, want refused=%v", err, tc.quarantined)
+			}
+		})
+	}
+}
+
+// A corrupt full image is deleted and fetched again once. The failed install
+// never staged, so it must not quarantine the release the retry needs, and an
+// artifact that is corrupt as published is not downloaded in a loop.
+func TestCorruptFullImageIsDownloadedAgain(t *testing.T) {
+	for _, alwaysCorrupt := range []bool{false, true} {
+		t.Run(map[bool]string{false: "transient", true: "published-corrupt"}[alwaysCorrupt], func(t *testing.T) {
+			u, mr, installs := newStagedTestUpdater(t, "mdb")
+			const tag = "nightly-20260912T062254"
+			var downloads atomic.Int32
+			assets := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body := "fake artifact body"
+				w.Header().Set("Content-Length", fmt.Sprint(len(body)))
+				if r.Method == http.MethodGet {
+					downloads.Add(1)
+					fmt.Fprint(w, body)
+				}
+			}))
+			t.Cleanup(assets.Close)
+			name := "librescoot-unu-mdb-" + tag + ".mender"
+			release := Release{TagName: tag, Prerelease: true, PublishedAt: time.Date(2026, 9, 12, 6, 22, 54, 0, time.UTC),
+				Assets: []Asset{{Name: name, Size: 18, URL: assets.URL + "/" + name}}}
+			feed, _ := newTestUpdaterForPreview(t, map[string][]Release{"nightly": {release}})
+			u.githubAPI = feed.githubAPI
+			u.backoff = backoff.NewStore(t.TempDir(), u.logger)
+			u.config.Channel = "nightly"
+			u.config.CheckInterval = time.Hour
+			mr.HSet("settings", "updates.mdb.channel", "nightly")
+			mr.HSet("settings", "updates.mdb.method", "full")
+			mr.HSet("version:mdb", "version_id", "nightly-20260901t000000")
+			mr.HSet("version:mdb", "variant_id", "unu-mdb")
+
+			stage := u.installArtifact
+			corrupt := true
+			u.installArtifact = func(path string, progress mender.InstallProgressCallback) error {
+				if corrupt {
+					corrupt = alwaysCorrupt
+					*installs = append(*installs, path)
+					return errors.New("gzip: invalid header")
+				}
+				return stage(path, progress)
+			}
+
+			u.performUpdateLocked(release, release.Assets[0].URL, true)
+			u.wg.Wait()
+
+			if got := downloads.Load(); got != 2 {
+				t.Fatalf("downloads = %d, want 2: one immediate re-download", got)
+			}
+			if len(*installs) != 2 {
+				t.Fatalf("installs = %v, want the retry to install", *installs)
+			}
+			if rejected, err := u.gateStore.Quarantined("release-" + strings.ToLower(tag)); err != nil || rejected {
+				t.Fatalf("quarantined=%v err=%v after a corrupt download", rejected, err)
+			}
+			a, err := dbcstate.LoadActivationAttempt(u.activationAttempt)
+			if alwaysCorrupt {
+				if !os.IsNotExist(err) {
+					t.Fatalf("failed retry left attempt %+v err=%v", a, err)
+				}
+				if got, _ := u.status.GetStatus(u.ctx); got != status.StatusIdle {
+					t.Fatalf("status %s, want idle so a scheduled check retries", got)
+				}
+			} else if err != nil || a.Phase != "staged" {
+				t.Fatalf("retry attempt %+v err=%v, want staged", a, err)
+			}
+		})
 	}
 }

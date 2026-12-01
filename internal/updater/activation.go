@@ -182,11 +182,7 @@ func (u *Updater) reconcileActivation(obs mender.UpdateObservation) (bool, error
 			return true, u.finishVerifiedUpdate(obs.CommittedArtifact)
 		}
 		if obs.CommittedArtifact == attempt.CommittedArtifact && boot.RunningSlot == attempt.OriginalSlot && boot.OtherSlot == attempt.TargetSlot {
-			phase := "not-staged"
-			if attempt.Phase == "rolling-back" {
-				phase = "rolled-back"
-			}
-			return true, u.finishFailedActivation(attempt, phase)
+			return true, u.finishFailedActivation(attempt)
 		}
 		return false, u.pendingCommitError(fmt.Errorf("settled artifact and slot contradict activation record"))
 	}
@@ -302,24 +298,36 @@ func (u *Updater) reconcileActivation(obs mender.UpdateObservation) (bool, error
 
 // finishFailedActivation retains a compact durable outcome before releasing the
 // active record. A crash between those writes is safely replayed at startup.
-func (u *Updater) finishFailedActivation(a dbcstate.ActivationAttempt, phase string) error {
-	if u.gateStore == nil {
-		return u.pendingCommitError(fmt.Errorf("activation quarantine unavailable"))
-	}
-	if err := u.quarantineArtifact(a.Artifact); err != nil {
-		return u.pendingCommitError(err)
-	}
-	a.Phase = phase
+// Only an image the bootloader tried is quarantined: an install that never
+// staged, or was discarded before any boot, stays retryable.
+func (u *Updater) finishFailedActivation(a dbcstate.ActivationAttempt) error {
 	id, err := u.bootID()
 	if err != nil || id == "" {
 		return u.pendingCommitError(fmt.Errorf("read outcome boot ID: %q (%v)", id, err))
+	}
+	// A staged artifact selects the target slot, so a later boot that is back on
+	// the original slot without it means the bootloader reverted the image.
+	booted := a.Phase == "rolling-back" || (a.Phase != "installing" && (a.BootID == "" || id != a.BootID))
+	a.Phase = "not-staged"
+	if booted {
+		a.Phase = "rolled-back"
+		if u.gateStore == nil {
+			return u.pendingCommitError(fmt.Errorf("activation quarantine unavailable"))
+		}
+		if err := u.quarantineArtifact(a.Artifact); err != nil {
+			return u.pendingCommitError(err)
+		}
 	}
 	a.ObservedBootID = id
 	if err := dbcstate.SaveActivationAttempt(u.activationAttempt+".last", a); err != nil {
 		return u.pendingCommitError(err)
 	}
-	if err := u.status.SetError(u.ctx, "activation-failed", fmt.Sprintf("activation of %s failed; running %s", a.Artifact, a.CommittedArtifact)); err != nil {
-		return err
+	if booted {
+		if err := u.status.SetError(u.ctx, "activation-failed", fmt.Sprintf("activation of %s failed; running %s", a.Artifact, a.CommittedArtifact)); err != nil {
+			return err
+		}
+	} else {
+		u.logger.Printf("Install of %s never booted; %s is still running and the artifact stays retryable", a.Artifact, a.CommittedArtifact)
 	}
 	if u.config.Component == "dbc" {
 		if err := u.redis.PushUpdateCommand("complete-dbc"); err != nil {
