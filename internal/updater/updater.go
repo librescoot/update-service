@@ -3640,7 +3640,7 @@ func (u *Updater) performDeltaUpdate(releases []Release, currentVersion, variant
 		// been transferred, so it must honour the backoff: otherwise a scooter
 		// whose chain will not build re-downloads the full image on every
 		// check and never serves its ladder.
-		latestRelease, found := u.findLatestRelease(releases, variantID, channel)
+		latestRelease, found := u.findLatestRelease(u.withoutGateRejectedReleases(releases), variantID, channel)
 		if !found {
 			u.finishCheck(checkResultNoRelease)
 			return
@@ -4154,7 +4154,7 @@ func (u *Updater) fallbackToFullUpdate(releases []Release, variantID, channel, r
 
 	time.Sleep(2 * time.Second)
 
-	latestRelease, found := u.findLatestRelease(releases, variantID, channel)
+	latestRelease, found := u.findLatestRelease(u.withoutGateRejectedReleases(releases), variantID, channel)
 	if !found {
 		u.finishCheck(checkResultNoRelease)
 		return
@@ -4555,6 +4555,14 @@ func (u *Updater) buildDeltaChain(releases []Release, currentVersion, channel, v
 			}
 			deltaChain = append(deltaChain, release)
 		}
+	}
+
+	// A quarantined release may stay as an intermediate link, since the next
+	// delta is built against it, but the chain must not end on it.
+	rejected := u.gateQuarantinedVersions()
+	for len(deltaChain) > 0 && rejected[strings.ToLower(deltaChain[len(deltaChain)-1].TagName)] {
+		u.logger.Printf("Not targeting release %s: the commit gate rolled it back", deltaChain[len(deltaChain)-1].TagName)
+		deltaChain = deltaChain[:len(deltaChain)-1]
 	}
 
 	if len(deltaChain) == 0 {

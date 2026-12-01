@@ -1286,3 +1286,47 @@ func TestCommitGateUnitsAreComponentScoped(t *testing.T) {
 		}
 	}
 }
+
+// A delta chain may pass through a quarantined release but must not end on it.
+func TestQuarantinedReleaseIsNotADeltaChainTarget(t *testing.T) {
+	h := newGateHarness(t)
+	if err := h.store.AddQuarantine(gateArtifact); err != nil {
+		t.Fatal(err)
+	}
+	const between = "nightly-20260918T120000"
+	const newer = "nightly-20260922T003447"
+	gateTag := "nightly-20260921T003447"
+
+	cases := []struct {
+		name     string
+		releases []Release
+		want     []string
+	}{
+		{
+			name:     "quarantined latest is dropped",
+			releases: []Release{mdbRelease(gatePrevious, true), mdbRelease(between, true), mdbRelease(gateTag, true)},
+			want:     []string{between},
+		},
+		{
+			name:     "quarantined only newer release leaves nothing to do",
+			releases: []Release{mdbRelease(gatePrevious, true), mdbRelease(gateTag, true)},
+			want:     nil,
+		},
+		{
+			name:     "quarantined intermediate stays in the chain",
+			releases: []Release{mdbRelease(gatePrevious, true), mdbRelease(gateTag, true), mdbRelease(newer, true)},
+			want:     []string{gateTag, newer},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			chain, err := h.updater.buildDeltaChain(tc.releases, gatePrevious, "nightly", "unu-mdb")
+			if err != nil {
+				t.Fatalf("buildDeltaChain() error = %v", err)
+			}
+			if got := strings.Join(tagsOf(chain), ","); got != strings.Join(tc.want, ",") {
+				t.Fatalf("buildDeltaChain() = %v, want %v", tagsOf(chain), tc.want)
+			}
+		})
+	}
+}
