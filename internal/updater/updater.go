@@ -226,22 +226,20 @@ func New(ctx context.Context, cfg *config.Config, redisClient *redis.Client, inh
 	}, logger)
 
 	u := &Updater{
-		config:          cfg,
-		redis:           redisClient,
-		inhibitor:       inhibitorClient,
-		power:           powerClient,
-		mender:          manager,
-		observeUpdate:   manager.ObserveUpdate,
-		runningVersion:  manager.RunningVersion,
-		commitUpdate:    manager.Commit,
-		resumeUpdate:    manager.Resume,
-		rollbackUpdate:  manager.Rollback,
-		installArtifact: manager.Install,
-		applyDeltaChain: manager.ApplyDownloadedDeltaChain,
-		installGuard:    inhibitorClient,
-		localReboot: func() error {
-			return localRebootCommand().Run()
-		},
+		config:            cfg,
+		redis:             redisClient,
+		inhibitor:         inhibitorClient,
+		power:             powerClient,
+		mender:            manager,
+		observeUpdate:     manager.ObserveUpdate,
+		runningVersion:    manager.RunningVersion,
+		commitUpdate:      manager.Commit,
+		resumeUpdate:      manager.Resume,
+		rollbackUpdate:    manager.Rollback,
+		installArtifact:   manager.Install,
+		applyDeltaChain:   manager.ApplyDownloadedDeltaChain,
+		installGuard:      inhibitorClient,
+		localReboot:       runLocalReboot,
 		dbcStateCache:     dbcstate.DefaultPath,
 		activationAttempt: filepath.Join("/data/ota", cfg.Component+"-activation-attempt"),
 		bootState:         func() (mender.BootState, error) { return mender.ReadBootState(updaterCtx) },
@@ -4138,6 +4136,23 @@ func holdBootCountCommand() *exec.Cmd {
 
 func localRebootCommand() *exec.Cmd {
 	return exec.Command("systemctl", "--no-block", "reboot")
+}
+
+// runLocalReboot treats a reboot helper killed by the shutdown it started as
+// accepted: systemd stops this service's cgroup, helper included, as soon as
+// the reboot transaction begins.
+func runLocalReboot() error {
+	err := localRebootCommand().Run()
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && !exitErr.Exited() && systemStopping() {
+		return nil
+	}
+	return err
+}
+
+func systemStopping() bool {
+	out, _ := exec.Command("systemctl", "is-system-running").Output()
+	return strings.TrimSpace(string(out)) == "stopping"
 }
 
 func (u *Updater) triggerDBCLocalReboot(requireMender bool) error {
