@@ -26,7 +26,9 @@ func TestMDBRebootSnapshotMissingAndFailedReads(t *testing.T) {
 	if err != nil || got != (MDBRebootState{}) {
 		t.Fatalf("missing snapshot = %+v, %v", got, err)
 	}
-	mr.Set("vehicle", "wrong-type")
+	if err := mr.Set("vehicle", "wrong-type"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := client.GetMDBRebootState(context.Background()); err == nil {
 		t.Fatal("wrong hash type must fail")
 	}

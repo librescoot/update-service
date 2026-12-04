@@ -136,7 +136,9 @@ func TestRemovedChannelOverrideUsesStartupFallback(t *testing.T) {
 
 func TestCheckSettingsFailClosed(t *testing.T) {
 	u, mr := newTestUpdaterForPreview(t, nil)
-	mr.Set("settings", "not-a-hash")
+	if err := mr.Set("settings", "not-a-hash"); err != nil {
+		t.Fatal(err)
+	}
 	if _, _, err := u.resolveCheckSettings(); err == nil {
 		t.Fatal("Redis read error silently fell back to old channel")
 	}

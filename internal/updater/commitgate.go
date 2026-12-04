@@ -427,7 +427,7 @@ func (u *Updater) commitGateStep(marker *commitgate.Marker, gated *GatedCommit) 
 		failing := fmt.Sprintf("%s: %s", name, detail)
 		u.publishGateWaiting(*marker, gateDeadline(*marker, cfg, u.gateClock()), failing)
 		if marker.Waiting >= cfg.Deadline {
-			u.rollbackGatedUpdate(*marker, fmt.Sprintf("no health verdict within %v: %s", cfg.Deadline, failing))
+			_ = u.rollbackGatedUpdate(*marker, fmt.Sprintf("no health verdict within %v: %s", cfg.Deadline, failing))
 			return true
 		}
 		return false
@@ -442,7 +442,7 @@ func (u *Updater) commitGateStep(marker *commitgate.Marker, gated *GatedCommit) 
 func (u *Updater) commitGatedUpdate(marker *commitgate.Marker, gated *GatedCommit, verdict string) {
 	observation, err := u.observeUpdate()
 	if err != nil {
-		u.rollbackGatedUpdate(*marker, fmt.Sprintf("cannot observe Mender before the gated commit: %v", err))
+		_ = u.rollbackGatedUpdate(*marker, fmt.Sprintf("cannot observe Mender before the gated commit: %v", err))
 		return
 	}
 	if observation.PendingArtifact != gated.Artifact {
@@ -456,14 +456,14 @@ func (u *Updater) commitGatedUpdate(marker *commitgate.Marker, gated *GatedCommi
 	}
 	running, err := u.runningVersion()
 	if err != nil || !sameObservedVersion(running, observation.PendingVersion) {
-		u.rollbackGatedUpdate(*marker,
+		_ = u.rollbackGatedUpdate(*marker,
 			fmt.Sprintf("the running version changed under the gate (running=%q pending=%q err=%v)", running, observation.PendingVersion, err))
 		return
 	}
 
 	if err := u.commitVerifiedUpdate(observation); err != nil {
 		u.logger.Printf("Commit gate commit failed for %s: %v", gated.Artifact, err)
-		u.rollbackGatedUpdate(*marker, fmt.Sprintf("the gated commit failed: %v", err))
+		_ = u.rollbackGatedUpdate(*marker, fmt.Sprintf("the gated commit failed: %v", err))
 		return
 	}
 	if err := u.clearGateMarker(); err != nil {

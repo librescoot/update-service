@@ -108,7 +108,9 @@ func TestMDBRebootFinalGateFailsClosed(t *testing.T) {
 				mr.Del("vehicle")
 			case "redis-error":
 				mr.Del("vehicle")
-				mr.Set("vehicle", "wrong-type")
+				if err := mr.Set("vehicle", "wrong-type"); err != nil {
+					t.Fatal(err)
+				}
 			case "pending-rootfs":
 				mr.HSet("ota", "status:dbc", "pending-reboot")
 			case "pending-boot":

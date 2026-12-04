@@ -851,7 +851,7 @@ func (u *Updater) Start(rec Reconciliation) error {
 			case <-time.After(time.Second):
 			}
 			if err := u.TriggerReboot(u.config.Component, false); err != nil {
-				u.pendingCommitError(fmt.Errorf("recover pending %s reboot: %w", u.config.Component, err))
+				_ = u.pendingCommitError(fmt.Errorf("recover pending %s reboot: %w", u.config.Component, err))
 			}
 		}()
 	}

@@ -439,7 +439,7 @@ func TestCorruptFullImageIsDownloadedAgain(t *testing.T) {
 				w.Header().Set("Content-Length", fmt.Sprint(len(body)))
 				if r.Method == http.MethodGet {
 					downloads.Add(1)
-					fmt.Fprint(w, body)
+					_, _ = fmt.Fprint(w, body)
 				}
 			}))
 			t.Cleanup(assets.Close)

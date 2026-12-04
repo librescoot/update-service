@@ -78,7 +78,7 @@ func serveMender(t *testing.T) string {
 		if r.Method == http.MethodHead {
 			return
 		}
-		fmt.Fprint(w, body)
+		_, _ = fmt.Fprint(w, body)
 	}))
 	t.Cleanup(srv.Close)
 	return srv.URL + "/librescoot-unu-mdb-nightly-20260912T062254.mender"

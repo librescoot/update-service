@@ -120,7 +120,7 @@ func runMenderCleanup(t *testing.T, runningVersion string, files ...string) map[
 	if err != nil {
 		t.Fatalf("Failed to create temp dir: %v", err)
 	}
-	t.Cleanup(func() { os.RemoveAll(tmpDir) })
+	t.Cleanup(func() { _ = os.RemoveAll(tmpDir) })
 
 	logger := log.New(os.Stdout, "test: ", 0)
 	manager := NewManager(tmpDir, func() Budget { return Budget{} }, logger)
