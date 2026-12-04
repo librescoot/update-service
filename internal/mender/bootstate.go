@@ -60,7 +60,7 @@ func ReadBootState(ctx context.Context) (BootState, error) {
 		return BootState{}, err
 	}
 	if diskA != diskB || pa == pb {
-		return BootState{}, fmt.Errorf("Mender slots are not distinct partitions on one disk")
+		return BootState{}, fmt.Errorf("Mender slots are not distinct partitions on one disk") //nolint:staticcheck // ST1005: Mender is a proper noun
 	}
 	output, err := exec.CommandContext(ctx, "fw_printenv", "mender_boot_part", "mender_boot_part_hex", "upgrade_available").Output()
 	if err != nil {

@@ -58,7 +58,7 @@ func (u *Updater) recordInstallIntent(path string) error {
 		return err
 	}
 	if obs.State != mender.StateNoUpdate || obs.PendingArtifact != "" || obs.CommittedArtifact == "" {
-		return fmt.Errorf("Mender is not settled before install")
+		return fmt.Errorf("Mender is not settled before install") //nolint:staticcheck // ST1005: Mender is a proper noun
 	}
 	running, err := u.runningVersion()
 	if err != nil || !sameObservedVersion(running, obs.CommittedVersion) {
@@ -158,7 +158,7 @@ func (u *Updater) reconcileActivation(obs mender.UpdateObservation) (bool, error
 		return false, nil
 	}
 	if obs.State == mender.StateInconsistent {
-		return false, u.pendingCommitError(fmt.Errorf("Mender artifact is inconsistent"))
+		return false, u.pendingCommitError(fmt.Errorf("Mender artifact is inconsistent")) //nolint:staticcheck // ST1005: Mender is a proper noun
 	}
 	boot, err := u.bootState()
 	if err != nil {

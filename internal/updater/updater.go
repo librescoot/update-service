@@ -299,7 +299,7 @@ func (u *Updater) checkAndCommitPendingUpdate(expectedArtifact string) (needsReb
 	}
 
 	if expectedArtifact != "" && observation.PendingArtifact != "" && observation.PendingArtifact != expectedArtifact {
-		return false, u.pendingCommitError(fmt.Errorf(
+		return false, u.pendingCommitError(fmt.Errorf( //nolint:staticcheck // ST1005: Mender is a proper noun
 			"Mender pending artifact changed from %q to %q during recovery", expectedArtifact, observation.PendingArtifact))
 	}
 
@@ -357,17 +357,17 @@ func (u *Updater) checkAndCommitPendingUpdate(expectedArtifact string) (needsReb
 		}
 		if after.State == before.State && after.MenderState == before.MenderState &&
 			after.PendingArtifact == before.PendingArtifact {
-			return false, u.pendingCommitError(fmt.Errorf("Mender resume made no progress from %s", before.MenderState))
+			return false, u.pendingCommitError(fmt.Errorf("Mender resume made no progress from %s", before.MenderState)) //nolint:staticcheck // ST1005: Mender is a proper noun
 		}
 		return u.checkAndCommitPendingUpdate(before.PendingArtifact)
 
 	case mender.StateInconsistent:
-		return false, u.pendingCommitError(fmt.Errorf("Mender reports an inconsistent update state"))
+		return false, u.pendingCommitError(fmt.Errorf("Mender reports an inconsistent update state")) //nolint:staticcheck // ST1005: Mender is a proper noun
 	}
 
 	if expectedArtifact != "" {
 		if observation.CommittedArtifact != expectedArtifact {
-			return false, u.pendingCommitError(fmt.Errorf(
+			return false, u.pendingCommitError(fmt.Errorf( //nolint:staticcheck // ST1005: Mender is a proper noun
 				"Mender resumed %q but committed artifact is %q", expectedArtifact, observation.CommittedArtifact))
 		}
 		running, err := u.runningVersion()
@@ -555,7 +555,7 @@ func (u *Updater) finalizeRolledBackActivation(observation mender.UpdateObservat
 	runningBefore, err := u.runningVersion()
 	if err != nil || current.PendingArtifact != attempt.Artifact || current.CommittedArtifact != attempt.CommittedArtifact ||
 		current.State != observation.State || !sameObservedVersion(runningBefore, current.CommittedVersion) {
-		return u.pendingCommitError(fmt.Errorf("Mender or running image changed before rollback (%v)", err))
+		return u.pendingCommitError(fmt.Errorf("Mender or running image changed before rollback (%v)", err)) //nolint:staticcheck // ST1005: Mender is a proper noun
 	}
 	attempt.Phase = "rolling-back"
 	if err := dbcstate.SaveActivationAttempt(u.activationAttempt, attempt); err != nil {
@@ -2800,7 +2800,7 @@ func (u *Updater) checkForUpdates(manual bool) {
 	if err != nil || !config.IsValidChannel(channel) {
 		code := checkResultSettingsFailed
 		if err == nil {
-			err = fmt.Errorf("No valid release channel is configured")
+			err = fmt.Errorf("No valid release channel is configured") //nolint:staticcheck // ST1005: published verbatim as ota error-message
 			code = checkResultNoChannel
 		}
 		u.logger.Printf("Skipping update check: %v", err)
