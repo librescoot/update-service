@@ -12,6 +12,3 @@ permissions:
 jobs:
   go:
     uses: librescoot/.github/.github/workflows/go-ci.yml@main
-    with:
-      # The delta applier unpacks under /data/ota/tmp, as on the scooter.
-      prepare: sudo install -d -o "$USER" /data/ota /data/ota/tmp
