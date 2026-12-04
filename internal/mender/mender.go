@@ -35,9 +35,15 @@ func NewManager(downloadDir string, budget func() Budget, logger *log.Logger) *M
 	return &Manager{
 		downloader:   NewDownloader(downloadDir, budget, logger),
 		installer:    NewInstaller(logger),
-		deltaApplier: NewDeltaApplier(logger),
+		deltaApplier: NewDeltaApplier(logger, defaultTempDir),
 		logger:       logger,
 	}
+}
+
+// SetDeltaTempDir makes delta application unpack under dir instead of
+// /data/ota/tmp. Tests use it to stay out of /data.
+func (m *Manager) SetDeltaTempDir(dir string) {
+	m.deltaApplier = NewDeltaApplier(m.logger, dir)
 }
 
 // DownloadAndVerify downloads an update file and verifies its checksum

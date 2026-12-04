@@ -48,6 +48,7 @@ func newStagedTestUpdater(t *testing.T, component string) (*Updater, *miniredis.
 	// behaviour are unchanged; tests that need a chain to succeed override
 	// applyDeltaChain with a stub.
 	mgr := mender.NewManager(t.TempDir(), func() mender.Budget { return mender.Budget{} }, logger)
+	mgr.SetDeltaTempDir(t.TempDir())
 	u := &Updater{
 		config:       &config.Config{Component: component, DownloadDir: downloadDir, DryRun: true},
 		redis:        rc,

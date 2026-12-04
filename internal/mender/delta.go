@@ -24,14 +24,16 @@ var ErrDeltaInsufficientSpace = delta.ErrInsufficientSpace
 // DeltaApplier handles applying delta updates to generate new mender files
 type DeltaApplier struct {
 	logger  *log.Logger
+	tempDir string
 	applier *delta.Applier
 }
 
-// NewDeltaApplier creates a new delta applier instance
-func NewDeltaApplier(logger *log.Logger) *DeltaApplier {
+// NewDeltaApplier creates a delta applier that unpacks under tempDir.
+func NewDeltaApplier(logger *log.Logger, tempDir string) *DeltaApplier {
 	return &DeltaApplier{
 		logger:  logger,
-		applier: delta.NewApplier(logger, defaultTempDir),
+		tempDir: tempDir,
+		applier: delta.NewApplier(logger, tempDir),
 	}
 }
 
@@ -77,7 +79,7 @@ func (a *DeltaApplier) ApplyDeltaChain(ctx context.Context, oldMenderPath string
 	}
 
 	// Ensure temp dir exists
-	if err := os.MkdirAll(defaultTempDir, 0755); err != nil {
+	if err := os.MkdirAll(a.tempDir, 0755); err != nil {
 		return fmt.Errorf("create temp directory: %w", err)
 	}
 
